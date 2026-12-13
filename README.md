@@ -255,7 +255,7 @@ says what it found (`[cluster] detected …`). If that's wrong for your car, dec
 head unit: `touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-6wa` (or `cluster-6wb`).
 
 **6WA with a head-up display (test).** `touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-6wa` and restart: the 6WA's arrow
-is also drawn into the HUD. Works on an F31 ([discussion 38](../../discussions/38)): with iDrive's HUD navigation setting
+is also drawn into the HUD, with the distance to the turn and the street next to it (those tried on an F10). Works on an F31 ([discussion 38](../../discussions/38)): with iDrive's HUD navigation setting
 on, the arrow is in the HUD; off, in the cluster. A line like `0.63,60,51` in that file (scale, centre x, centre y)
 moves and sizes it.
 
