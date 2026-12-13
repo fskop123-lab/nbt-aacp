@@ -114,6 +114,21 @@ int main() {
     check("paused with street + eta",
           hud6wa::formatHudTopLine(true, 1200, "Woodward Ave", 14 * 60, paused),
           isoMsg("14 min | Woodward Ave"));
+    // the text gets what the ETA leaves: a long single word is cut hard, never dropped ("14min |" alone)
+    hud6wa::HudMedia oneWord;
+    oneWord.playing = true; oneWord.title = "Supercalifragilisticexpialidocious";
+    check("cruise eta|one long word is cut, not dropped",
+          hud6wa::formatHudTopLine(true, 1200, "Woodward Ave", 14 * 60, oneWord),
+          isoMsg("14min | Supercalifrag"));
+    check("paused eta|long one-word street, abbreviated then cut",
+          hud6wa::formatHudTopLine(true, 1200, "Hauptbahnhofstra\xC3\x9F" "e", 14 * 60, paused),
+          isoMsg("14min | Hauptbahnhofs"));
+    check("paused eta|long street cut on a word",
+          hud6wa::formatHudTopLine(true, 1200, "Northwestern Highway", 14 * 60, paused),
+          isoMsg("14min | Northwestern"));
+    check("paused eta in hours|street",
+          hud6wa::formatHudTopLine(true, 1200, "Woodward Ave", 65 * 60, paused),
+          isoMsg("1h05 | Woodward Ave"));
     check("paused no street + eta",
           hud6wa::formatHudTopLine(true, 1200, "", 14 * 60, paused),
           isoMsg("ETA 14 min"));

@@ -935,7 +935,10 @@ int main(int argc, char** argv) {
                 visible(k6waHudStreet, true); visible(k6waArea, true);
                 hudMediaOnly = true; shownStreet = "\x01"; lastRefresh = t;
             }
-            if (t - lastRefresh >= k6waRefreshMs) { lastRefresh = t; shownStreet = "\x01"; }   // the re-send (above), idle top line
+            if (t - lastRefresh >= k6waRefreshMs) {   // the re-send (above) for the idle top line
+                lastRefresh = t; shownStreet = "\x01";
+                visible(k6waHudStreet, true);
+            }
             const std::string topLine = hud6wa::formatHudTopLine(false, -1, "", -1, media, call);
             if (topLine != shownStreet) { streetText(k6waHudStreet, topLine); shownStreet = topLine; }
         } else if (hudMediaOnly) {

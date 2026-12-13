@@ -257,7 +257,10 @@ head unit: `touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-6wa` (or `cluste
 **6WA with a head-up display (test).** `touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-6wa` and restart: the 6WA's arrow
 is also drawn into the HUD, with the distance to the turn and the street next to it (those tried on an F10). Works on an F31 ([discussion 38](../../discussions/38)): with iDrive's HUD navigation setting
 on, the arrow is in the HUD; off, in the cluster. A line like `0.63,60,51` in that file (scale, centre x, centre y)
-moves and sizes it.
+moves and sizes it. Two more files next to it, both off by default and not tried in a car yet: `hud-6wa-eta` puts the time
+to the destination and the playing song into the HUD's top line instead of the street (`14 min | Song`, the caller
+during a call, the street again close to the turn; the time and the caller with CarPlay only), `hud-6wa-media` keeps the
+song there without a route.
 
 **No music, but calls and navigation prompts work.** Some cars play nothing on the F3 source. Set **Audio source** to
 **F6** in the advanced settings and restart the head unit. F6 is a workaround: the sound may not come back after the

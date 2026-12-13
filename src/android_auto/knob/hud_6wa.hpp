@@ -110,8 +110,21 @@ inline int displayCols(const std::string& utf8) {
     return ctext::width(cp, cp.size());
 }
 
+// "14 min | rest": rest gets the columns the ETA leaves ("14min" when "14 min" leaves too few for all of it), cut on a
+// word when that keeps 6 columns, else hard. Fitting the whole line instead cut a long single word away and left
+// "14min |" alone.
+inline std::string etaLine(const std::string& eta, const std::string& etaTight, const std::vector<unsigned>& rest) {
+    std::string pre = eta + " | ";
+    if ((int)pre.size() + ctext::width(rest, rest.size()) > kHudTopCols) pre = etaTight + " | ";
+    const int cols = kHudTopCols - (int)pre.size();
+    const std::vector<unsigned> fitted = ctext::fitWidth(rest, cols, cols);
+    std::vector<unsigned> line(pre.begin(), pre.end());   // digits, "h", "min", " | ": ASCII
+    line.insert(line.end(), fitted.begin(), fitted.end());
+    return ctext::coded(line);
+}
+
 // Build the MOST-coded string ([01][Latin-1][00] or [00][UTF-16BE][00 00]) for HUD slot 0x0C (21 cols).
-// Priority: active call name replaces song title (e.g. "14m | CallName" instead of "14m | Song").
+// Priority: active call name replaces song title (e.g. "14 min | CallName" instead of "14 min | Song").
 inline std::string formatHudTopLine(bool navigating, long long distM, const std::string& road, long long etaSec,
                                       const HudMedia& media, const HudCall& call = HudCall()) {
     const std::string caller = call.active ? trim(!call.name.empty() ? call.name : call.number) : "";
@@ -144,15 +157,11 @@ inline std::string formatHudTopLine(bool navigating, long long distM, const std:
         return ctext::street(roadTrim, kHudTopCols);
     }
 
-    if (!etaShort.empty() && !detail.empty()) {
-        const std::string combined = etaShort + " | " + detail;
-        return ctext::text(displayCols(combined) <= kHudTopCols ? combined : etaTight + " | " + detail, kHudTopCols);
-    }
+    if (!etaShort.empty() && !detail.empty()) return etaLine(etaShort, etaTight, ctext::codePoints(detail));
     if (!etaShort.empty() && !roadTrim.empty()) {
         std::string cleanRoad = roadTrim;
         if (cleanRoad.compare(0, 9, "Richtung ") == 0) cleanRoad.erase(0, 9);
-        const std::string combined = etaShort + " | " + cleanRoad;
-        return ctext::street(displayCols(combined) <= kHudTopCols ? combined : etaTight + " | " + cleanRoad, kHudTopCols);
+        return etaLine(etaShort, etaTight, ctext::fitStreet(ctext::codePoints(cleanRoad), kHudTopCols));   // "...str."
     }
     if (!etaShort.empty()) return ctext::text(formatEtaVerbose(etaSec), kHudTopCols);
     if (!detail.empty()) return ctext::text(detail, kHudTopCols);
