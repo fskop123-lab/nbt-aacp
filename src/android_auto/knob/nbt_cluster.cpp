@@ -61,7 +61,10 @@ const unsigned k6waHudA = 0x07, k6waHudB = 0x08;
 // The HUD's texts (F10 2013, 6WA + HUD, car 2026-12-13: a label "Txx" written into each of 0x09..0x12 with fkt 210 and
 // shown with 204 while the CarPlay arrow was in the HUD): 0x0C is the small top line (the street), 0x10 the big
 // distance, 0x0D the small unit to its right. 0x09..0x0B refuse text (op 9); 0x0E, 0x0F, 0x11 and 0x12 take it (op D)
-// but nothing was seen in the HUD.
+// but nothing was seen in the HUD. The top line showed 21 characters ("ETA 31 MIN - SONG NAM" of a longer text), the unit
+// field 4 ("LIMI" of "LIMIT"). 0x13 is the distance bar: 227 [00 13][00 00 00 80][02] was accepted (op D) and a
+// vertical bar appeared left of the arrow; its scale is not measured yet, so the bar is not sent. 0x14..0x16 exist but
+// are no texts (error 06), 0x17 and up do not exist (error 07), nor does the 6WB's bar 0x35.
 const unsigned k6waHudStreet = 0x0C, k6waHudDist = 0x10, k6waHudUnit = 0x0D;
 bool g_hud = false;
 double g_hudScale = 0.63, g_hudCx = 60, g_hudCy = 51;
