@@ -113,6 +113,16 @@ int main() {
         check("FktIDs with C01 and no C04 -> 6WB", !onlyFkt.is6wa);
         check("FktIDs with C01 and no C04: bounded", onlyFkt.waited == cdetect::kWaitMs);
     }
+    // the C04 answer by its op: D 6WB, F 6WA, 9 6WA (the F10 that answered op 9 and came out 6WB), others keep waiting
+    {
+        check("op D -> ResultAck (6WB)", cdetect::c04Answer(0xD) == 1);
+        check("op F -> error (6WA)", cdetect::c04Answer(0xF) == 0);
+        check("op 9 -> error (6WA), the F10 in discussion 38", cdetect::c04Answer(0x9) == 0);
+        check("op C (status) does not decide", cdetect::c04Answer(0xC) == -1);
+        check("op A (processing) does not decide", cdetect::c04Answer(0xA) == -1);
+        const std::vector<uint8_t> f = bytes(real6wa[1]);   // that F10's FktIDs answer (the same 41 bytes)
+        check("F10 with its op 9 answer -> 6WA", run(f, 100, cdetect::c04Answer(0x9), 300).is6wa);
+    }
     // short or empty answers do not read past the end
     {
         const uint8_t one[1] = { 0x00 }, two[2] = { 0x00, 0x32 };

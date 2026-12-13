@@ -108,8 +108,8 @@ void onMsg(const nbt::most::View& m, nbt::most::MsgClass cls, void*) {
         memcpy(g_probeFktRaw, m.data, g_probeFktLen);
         g_probeFktDone = 1;
     }
-    if (m.fblock == kFb && m.src == kKombi && m.fkt == 0xC04 && (m.op == 0xD || m.op == 0xF) && g_probeC04 < 0) {
-        g_probeC04 = (m.op == 0xD) ? 1 : 0;
+    if (m.fblock == kFb && m.src == kKombi && m.fkt == 0xC04 && cdetect::c04Answer(m.op) >= 0 && g_probeC04 < 0) {
+        g_probeC04 = cdetect::c04Answer(m.op);   // D 6WB, F or 9 6WA (cluster_detect.hpp)
         g_probeC04T = nowMs();
     }
     if (m.fblock == kFb && m.src == kKombi && m.fkt == 0xC04 && g_probeC04Op < 0)   // any answer's op, for the log: two
