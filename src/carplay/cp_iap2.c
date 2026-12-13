@@ -34,6 +34,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "cp.h"
+#include "cp_rg.h"
 #include "cp_tel.h"
 
 enum { CONTROL = 10, QUEUE = 64 };
@@ -790,15 +791,16 @@ static struct {
     char exits[36];   /* the junction's other roads, as nav.state's exits= */
 } g_man[64];
 static struct {
-    unsigned seq, state, unit, cur, next, has_next, lane, lanes_on;
-    long long dist, written;
+    unsigned seq;
+    long long written;
+    struct cp_rg_state st;
     char dist_text[16];
-} g_rg;
+} g_rg = {0, 0, {0, 0, 0, 0, 0, 0, 0, -1, -1, -1}, ""};
 
 static char g_lanes[16][40];   /* per lane picture: "4h,1o,1o" as nbt_cluster reads it */
 /* 1 = on the route, 6 = "proceed to the route" (parked beside the road: the first manoeuvre is already given; car
  * 2026-11-25) */
-#define GUIDING (g_rg.state == 1 || g_rg.state == 6)
+#define GUIDING (g_rg.st.state == 1 || g_rg.st.state == 6)
 
 /* iAP2 manoeuvre type -> Android Auto's (as nbt_cluster draws it) */
 static int nav_type(unsigned t)
@@ -823,17 +825,19 @@ static int nav_type(unsigned t)
 
 static void nav_write(void)
 {
-    char buf[512];
-    const int on = GUIDING && g_rg.cur < 64, two = on && g_rg.has_next && g_rg.next < 64;
-    const int type = on ? nav_type((unsigned)g_man[g_rg.cur].type) : 0;
+    char buf[576];
+    const int on = GUIDING && g_rg.st.cur < 64, two = on && g_rg.st.has_next && g_rg.st.next < 64;
+    const int type = on ? nav_type((unsigned)g_man[g_rg.st.cur].type) : 0;
     const int m = snprintf(buf, sizeof(buf),
                            "seq=%u\nstatus=%d\ntype=%d\nangle=%d\nhas_angle=%d\ndist_m=%lld\ndist_text=%s\nunit=%u\nroad=%s\n"
-                           "type2=%d\nroad2=%s\nlanes=%s\nexits=%s\n",
-                           ++g_rg.seq, on, type, on ? 180 - g_man[g_rg.cur].angle : 0, type == 34, g_rg.dist, g_rg.dist_text,
-                           g_rg.unit, on ? g_man[g_rg.cur].road : "", two ? nav_type((unsigned)g_man[g_rg.next].type) : -1,
-                           two ? g_man[g_rg.next].road : "",
-                           on && g_rg.lanes_on && g_rg.lane < 16 ? g_lanes[g_rg.lane] : "",
-                           type == 34 ? g_man[g_rg.cur].exits : "");
+                           "type2=%d\nroad2=%s\nlanes=%s\nexits=%s\neta_s=%lld\ndist_rem_m=%lld\n",
+                           ++g_rg.seq, on, type, on ? 180 - g_man[g_rg.st.cur].angle : 0, type == 34, g_rg.st.dist,
+                           g_rg.dist_text, g_rg.st.unit, on ? g_man[g_rg.st.cur].road : "",
+                           two ? nav_type((unsigned)g_man[g_rg.st.next].type) : -1,
+                           two ? g_man[g_rg.st.next].road : "",
+                           on && g_rg.st.lanes_on && g_rg.st.lane < 16 ? g_lanes[g_rg.st.lane] : "",
+                           type == 34 ? g_man[g_rg.st.cur].exits : "", on ? g_rg.st.eta_s : -1LL,
+                           on ? g_rg.st.dist_rem_m : -1LL);
     const int fd = open(NAV_STATE ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return;
@@ -908,35 +912,27 @@ static void lane_guidance(const unsigned char* p, unsigned n)
         at += gl;
     }
     g_lanes[i][len] = 0;
-    if (g_rg.lanes_on && g_rg.lane == i)
+    if (g_rg.st.lanes_on && g_rg.st.lane == i)
         nav_write();
 }
 
 static void route_guidance(const unsigned char* p, unsigned n)
 {
-    static const unsigned char units[5] = {3, 5, 1, 7, 6};   /* -> nav.state: km, mi, m, yd, ft */
-    unsigned l;
-    const unsigned char* v;
-    if ((v = prm_find(p, n, 1, &l)) != 0 && l >= 1) {
-        if (v[0] != g_rg.state)
-            say("iap2: route guidance state %u", v[0]);
-        g_rg.state = v[0];
+    static int logged_params;
+    int state_changed = 0;
+    cp_rg_apply_5201(&g_rg.st, p, n, &state_changed);
+    if (state_changed) {
+        say("iap2: route guidance state %u", g_rg.st.state);
+        if (GUIDING)
+            logged_params = 0;
     }
-    if ((v = prm_find(p, n, 10, &l)) != 0 && l >= 4)
-        g_rg.dist = get32(v);
-    if ((v = prm_find(p, n, 12, &l)) != 0 && l >= 1)
-        g_rg.unit = v[0] < 5 ? units[v[0]] : 0;
+    if (GUIDING && !logged_params) {
+        char summary[160];
+        cp_rg_param_summary(p, n, summary, sizeof(summary));
+        say("iap2: 5201 params %s (eta_s=%lld, dist_rem_m=%lld)", summary, g_rg.st.eta_s, g_rg.st.dist_rem_m);
+        logged_params = 1;
+    }
     np_text(p, n, 11, g_rg.dist_text, sizeof(g_rg.dist_text));
-    if ((v = prm_find(p, n, 13, &l)) != 0 && l >= 2) {
-        g_rg.cur = get16(v);
-        g_rg.has_next = l >= 4;
-        if (g_rg.has_next)
-            g_rg.next = get16(v + 2);
-    }
-    if ((v = prm_find(p, n, 16, &l)) != 0 && l >= 2)
-        g_rg.lane = get16(v);
-    if ((v = prm_find(p, n, 18, &l)) != 0 && l >= 1)
-        g_rg.lanes_on = v[0];
     nav_write();
 }
 

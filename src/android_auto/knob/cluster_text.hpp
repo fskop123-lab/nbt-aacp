@@ -118,4 +118,7 @@ inline bool wide(const std::string& codedText) { return !codedText.empty() && co
 // a street from the phone (UTF-8) for the top line (maxCols: 15 on the 6WB, 21 on the 6WA HUD)
 inline std::string street(const std::string& utf8, int maxCols = 15) { return coded(fitStreet(codePoints(utf8), maxCols)); }
 
+// any other text (song title, caller) for the 6WA HUD's top line: no street abbreviations, fitted to maxCols
+inline std::string text(const std::string& utf8, int maxCols = 21) { return coded(fitWidth(codePoints(utf8), maxCols, maxCols)); }
+
 }  // namespace ctext

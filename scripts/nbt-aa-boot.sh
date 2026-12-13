@@ -190,14 +190,19 @@ if test -f $S/nbt_cluster -a ! -e $P/cluster-off; then
   test -e $P/cluster-6wb && CA=--6wb
   HA=
   HG=
+  HM=
   if test -e $P/hud-6wa; then
     HA=--6wa-hud
     read HG < $P/hud-6wa
   fi
+  # opt-in on top of hud-6wa: touch $P/hud-6wa-eta for ETA + song / caller in the HUD's top line instead of the
+  # street, $P/hud-6wa-media for the playing song there also without a route
+  test -e $P/hud-6wa-eta && HM=--6wa-hud-eta
+  test -e $P/hud-6wa-media && HM="$HM --6wa-hud-media"
   if test -n "$HG"; then
-    (cd $R; LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib ./nbt_cluster $CA --hud "$HG" </dev/null > /fs/ram3/nbt-cluster.log 2>&1 &)
+    (cd $R; LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib ./nbt_cluster $CA --hud "$HG" $HM </dev/null > /fs/ram3/nbt-cluster.log 2>&1 &)
   else
-    (cd $R; LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib ./nbt_cluster $CA $HA </dev/null > /fs/ram3/nbt-cluster.log 2>&1 &)
+    (cd $R; LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib ./nbt_cluster $CA $HA $HM </dev/null > /fs/ram3/nbt-cluster.log 2>&1 &)
   fi
   echo 'cluster guidance started'
 fi

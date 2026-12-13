@@ -23,6 +23,7 @@
 #include "cluster_text.hpp"
 #include "cluster_arrows.hpp"
 #include "cluster_detect.hpp"
+#include "hud_6wa.hpp"
 #include <ctype.h>
 #include <math.h>
 #include <pthread.h>
@@ -69,6 +70,8 @@ const unsigned k6waHudA = 0x07, k6waHudB = 0x08;
 const unsigned k6waHudStreet = 0x0C, k6waHudDist = 0x10, k6waHudUnit = 0x0D;
 const int k6waHudCols = 21;   // the top line's width (above); the 6WB's street field has 15
 bool g_hud = false;
+bool g_hudEta = false;                                // --6wa-hud-eta: ETA + song / caller in HUD 0x0C instead of the street
+bool g_hudMedia = false;                              // --6wa-hud-media: keep showing playing song in HUD 0x0C when idle
 double g_hudScale = 0.63, g_hudCx = 60, g_hudCy = 51;
 const double k6waCx = 86, k6waCy = 72;
 bool g_xf = false;                                   // polyline(): map the 6WA cluster geometry onto the HUD surface
@@ -277,13 +280,13 @@ void drawLanes(const std::vector<Lane>& lanes) {
     g_inst = kDraw;
 }
 
-struct Nav { int status, type, unit, type2, speedLimit; long long angle, dist; bool hasAngle; long mtime; std::string distText, road, road2, lanes, exits; };
+struct Nav { int status, type, unit, type2, speedLimit; long long angle, dist, eta_s, dist_rem_m; bool hasAngle; long mtime; std::string distText, road, road2, lanes, exits; };
 bool readNav(Nav& n) {
     struct stat st;
     if (stat(kNav, &st) != 0) return false;
     FILE* f = fopen(kNav, "r");
     if (!f) return false;
-    n = Nav(); n.status = n.type = n.unit = n.speedLimit = 0; n.type2 = -1; n.angle = 0; n.dist = -1; n.hasAngle = false; n.mtime = (long)st.st_mtime;
+    n = Nav(); n.status = n.type = n.unit = n.speedLimit = 0; n.type2 = -1; n.angle = 0; n.dist = -1; n.eta_s = -1; n.dist_rem_m = -1; n.hasAngle = false; n.mtime = (long)st.st_mtime;
     char line[300];
     while (fgets(line, sizeof(line), f)) {
         size_t l = strlen(line);
@@ -300,15 +303,34 @@ bool readNav(Nav& n) {
         else if (!strncmp(line, "road2=", 6)) n.road2 = line + 6;
         else if (!strncmp(line, "lanes=", 6)) n.lanes = line + 6;
         else if (!strncmp(line, "exits=", 6)) n.exits = line + 6;
+        else if (!strncmp(line, "eta_s=", 6)) n.eta_s = atoll(line + 6);
+        else if (!strncmp(line, "dist_rem_m=", 11)) n.dist_rem_m = atoll(line + 11);
     }
     fclose(f);
     return true;
 }
+std::string readSmallFile(const char* path) {
+    FILE* f = fopen(path, "r");
+    if (!f) return "";
+    char buf[384];
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    return std::string(buf, n);
+}
 bool aaRunning() {
-    FILE* f = fopen(kAaState, "r");
-    if (!f) return false;
-    char buf[160]; size_t n = fread(buf, 1, sizeof(buf) - 1, f); fclose(f); buf[n] = 0;
-    return strstr(buf, "state=running") != 0;
+    return readSmallFile(kAaState).find("state=running") != std::string::npos;
+}
+void readHudInfo(hud6wa::HudMedia& m, hud6wa::HudCall& c) {
+    m = hud6wa::HudMedia();
+    c = hud6wa::HudCall();
+    const std::string st = readSmallFile(kAaState);
+    if (st.find("state=running") == std::string::npos) return;
+    const bool cp = st.find("kind=carplay") != std::string::npos;
+    const int mediaState = hud6wa::parseMediaState(readSmallFile("/fs/ram3/nbt-aa-media"));
+    const char* nowPath = cp ? "/fs/ram3/nbt-cp-nowplaying" : "/fs/ram3/nbt-aa-nowplaying";
+    hud6wa::parseNowPlaying(readSmallFile(nowPath), mediaState, m);
+    if (cp) hud6wa::parseCallFile(readSmallFile("/fs/ram3/nbt-cp-call"), c);
 }
 std::string unitText(int u) {
     switch (u) { case 1: return "m"; case 2: case 3: return "km"; case 4: case 5: return "mi"; case 6: return "ft"; case 7: return "yd"; default: return ""; }
@@ -657,6 +679,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--6wa")) forceCluster = 1;
         else if (!strcmp(argv[i], "--6wb")) forceCluster = 2;
         else if (!strcmp(argv[i], "--6wa-hud")) g_hud = true;   // 6WA: mirror the arrow into the HUD buffers 0x07/0x08
+        else if (!strcmp(argv[i], "--6wa-hud-eta")) { g_hud = true; g_hudEta = true; }       // ETA + song in the top line
+        else if (!strcmp(argv[i], "--6wa-hud-media")) { g_hud = true; g_hudMedia = true; }   // also show playing song when idle
         else if (!strcmp(argv[i], "--hud") && i + 1 < argc) {    // --hud S,CX,CY  e.g. --hud 0.63,60,51 (tuning on the car)
             double s = 0, cx = 0, cy = 0;
             if (sscanf(argv[++i], "%lf,%lf,%lf", &s, &cx, &cy) == 3 && s > 0) { g_hudScale = s; g_hudCx = cx; g_hudCy = cy; }
@@ -725,7 +749,7 @@ int main(int argc, char** argv) {
     }
 
     const long long t0 = nowMs();
-    bool shown = false, barShown = false;
+    bool shown = false, barShown = false, hudMediaOnly = false;
     unsigned cur6waBuf = k6waDrawB;   // 6WA: next draw goes into the other buffer, then 20E swaps to it
     unsigned curHudBuf = k6waHudB;    // 6WA HUD: the same with 0x07/0x08
     int drawn = -1000; long long drawnAngle = -999; std::string drawnExits, drawnLanes;
@@ -738,6 +762,9 @@ int main(int argc, char** argv) {
     // the texts go again every k6waRefreshMs, whether or not they changed (double-buffered, no flicker).
     const long long k6waRefreshMs = 5000;
     long long lastRefresh = 0;
+    long long lastMediaPoll = 0;
+    hud6wa::HudMedia media;
+    hud6wa::HudCall call;
     while (!g_stop && (!seconds || nowMs() - t0 < seconds * 1000LL)) {
         const long long t = nowMs();
         Nav n;
@@ -749,10 +776,15 @@ int main(int argc, char** argv) {
             char d[16]; snprintf(d, sizeof(d), "%lld", n.dist); n.distText = d;
             n.road = ((t - t0) / 20000) % 2 ? "B 40 Fulda" : "A 66 Frankfurt";   // shield changes every 20 s
             n.lanes = "1o,1o,3h,3h"; n.speedLimit = 50;
+            n.eta_s = 14 * 60; n.dist_rem_m = 8200;
         } else haveNav = readNav(n);
+        if ((g_hudEta || g_hudMedia) && (t - lastMediaPoll >= 500 || lastMediaPoll == 0)) {
+            readHudInfo(media, call);
+            lastMediaPoll = t;
+        }
         const bool fresh = haveNav && time(0) - n.mtime < 15;   // the phone updates the position about every second while it guides
         const bool bmw = t < g_bmwUntil;
-        if (g_bmwResults != lastBmw) { if (!bmw || shown) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
+        if (g_bmwResults != lastBmw) { if (!bmw || shown || hudMediaOnly) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
         const bool want = !bmw && fresh && (n.status == 1 || n.status == 3) && (demo || aaRunning());
         if (want && !shown) {
             printf("[cluster] show (%s navigation active)\n", g_6wa ? "6WA" : "6WB");
@@ -764,6 +796,7 @@ int main(int argc, char** argv) {
                 }
                 visible(k6waArea, true); visible(k6waDist, true); visible(k6waUnit, true);   // 0x01 gates the HUD too
                 cur6waBuf = k6waDrawB; curHudBuf = k6waHudB;
+                hudMediaOnly = false;
             } else {
                 visible(kOther, false); clearInst(kDraw);
                 visible(kLanesAlt, false); clearInst(kLanes);
@@ -814,9 +847,10 @@ int main(int argc, char** argv) {
                 std::string unit = unitText(n.unit);
                 if (dist != shownDist) { text(k6waDist, dist); if (g_hud) text(k6waHudDist, dist); shownDist = dist; }
                 if (unit != shownUnit) { text(k6waUnit, unit); if (g_hud) text(k6waHudUnit, unit); shownUnit = unit; }
-                if (g_hud) {   // the street of the current step in the HUD's top line (k6waHudStreet), 21 columns
-                    const std::string street = ctext::street(n.road, k6waHudCols);
-                    if (street != shownStreet) { streetText(k6waHudStreet, street); shownStreet = street; }
+                if (g_hud) {   // the HUD's 21-column top line (k6waHudStreet): the street, or with hud-6wa-eta ETA + song / caller
+                    const std::string topLine = g_hudEta ? hud6wa::formatHudTopLine(true, n.dist, n.road, n.eta_s, media, call)
+                                                         : ctext::street(n.road, k6waHudCols);
+                    if (topLine != shownStreet) { streetText(k6waHudStreet, topLine); shownStreet = topLine; }
                 }
             } else {
                 // the arrow is redrawn only when it changes: a new lane row alone used to clear and redraw it too
@@ -866,14 +900,23 @@ int main(int argc, char** argv) {
                 } else if (barShown) { visible(kBar, false); barShown = false; lastBar = -1; }
             }
         }
+        const bool hasIdleHud = call.active || (media.playing && !media.title.empty());
+        const bool wantMedia = !want && !bmw && g_6wa && g_hud && g_hudMedia && hasIdleHud;
         if (!want && shown) {
             if (!bmw) {
                 printf("[cluster] hide\n");
                 if (g_6wa) {
                     visible(k6waDist, false); visible(k6waUnit, false);
                     clearInst(k6waDrawA); clearInst(k6waDrawB);
-                    if (g_hud) { clearInst(k6waHudA); clearInst(k6waHudB); hideHudTexts(); }
-                    visible(k6waArea, false);
+                    if (wantMedia) {
+                        clearInst(k6waHudA); clearInst(k6waHudB);
+                        text(k6waHudDist, ""); text(k6waHudUnit, "");
+                        visible(k6waHudDist, false); visible(k6waHudUnit, false);
+                        hudMediaOnly = true; shownStreet = "\x01";
+                    } else {
+                        if (g_hud) { clearInst(k6waHudA); clearInst(k6waHudB); hideHudTexts(); }
+                        visible(k6waArea, false);
+                    }
                 } else {
                     clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, "");
                     visible(kIconA, false); visible(kIconB, false); clearInst(kLanes); visible(kLanes, false);
@@ -882,9 +925,30 @@ int main(int argc, char** argv) {
             } else printf("[cluster] handing the cluster to the iDrive navigation\n");
             shown = false;
         }
+        if (wantMedia) {
+            if (!hudMediaOnly) {
+                printf("[cluster] 6WA HUD media active\n");
+                clearInst(k6waDrawA); clearInst(k6waDrawB);
+                clearInst(k6waHudA); clearInst(k6waHudB);
+                visible(k6waDist, false); visible(k6waUnit, false);
+                visible(k6waHudDist, false); visible(k6waHudUnit, false);
+                visible(k6waHudStreet, true); visible(k6waArea, true);
+                hudMediaOnly = true; shownStreet = "\x01"; lastRefresh = t;
+            }
+            if (t - lastRefresh >= k6waRefreshMs) { lastRefresh = t; shownStreet = "\x01"; }   // the re-send (above), idle top line
+            const std::string topLine = hud6wa::formatHudTopLine(false, -1, "", -1, media, call);
+            if (topLine != shownStreet) { streetText(k6waHudStreet, topLine); shownStreet = topLine; }
+        } else if (hudMediaOnly) {
+            if (!bmw) {
+                printf("[cluster] 6WA HUD media hide\n");
+                hideHudTexts();
+                visible(k6waArea, false);
+            } else printf("[cluster] handing the cluster to the iDrive navigation\n");
+            hudMediaOnly = false;
+        }
         usleep(250000);
     }
-    if (shown && !(nowMs() < g_bmwUntil)) {
+    if ((shown || hudMediaOnly) && !(nowMs() < g_bmwUntil)) {
         if (g_6wa) {
             visible(k6waDist, false); visible(k6waUnit, false);
             clearInst(k6waDrawA); clearInst(k6waDrawB);
