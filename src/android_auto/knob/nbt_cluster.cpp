@@ -58,6 +58,11 @@ bool g_6wa = false;
 // From Tobias-vdp-mlm's patch in discussion 38, not yet run in a car, so off unless asked for: --6wa-hud turns it on
 // (nbt-aa-boot.sh: when $P/hud-6wa exists), --hud S,CX,CY also sets the geometry (the file's one line, if any).
 const unsigned k6waHudA = 0x07, k6waHudB = 0x08;
+// The HUD's texts (F10 2013, 6WA + HUD, car 2026-12-13: a label "Txx" written into each of 0x09..0x12 with fkt 210 and
+// shown with 204 while the CarPlay arrow was in the HUD): 0x0C is the small top line (the street), 0x10 the big
+// distance, 0x0D the small unit to its right. 0x09..0x0B refuse text (op 9); 0x0E, 0x0F, 0x11 and 0x12 take it (op D)
+// but nothing was seen in the HUD.
+const unsigned k6waHudStreet = 0x0C, k6waHudDist = 0x10, k6waHudUnit = 0x0D;
 bool g_hud = false;
 double g_hudScale = 0.63, g_hudCx = 60, g_hudCy = 51;
 const double k6waCx = 86, k6waCy = 72;
@@ -181,7 +186,12 @@ void streetText(unsigned inst, const std::string& coded) {
 
 // ---- arrow geometry: outline of a thick path with an arrow head (plane 0x1F, y grows downwards) ----------------------
 struct Pt { int x, y; };
-unsigned g_item = 0x80;
+unsigned g_item = 0x80;// 6WA HUD: empty and hide the three texts (k6waHudStreet), so nothing of ours stays in the HUD after the guidance
+void hideHudTexts() {
+    text(k6waHudStreet, ""); text(k6waHudDist, ""); text(k6waHudUnit, "");
+    visible(k6waHudStreet, false); visible(k6waHudDist, false); visible(k6waHudUnit, false);
+}
+
 unsigned g_inst = kDraw;                             // instance the polygons go to
 void polyline(const std::vector<Pt>& p, int type) {
     std::vector<uint8_t> b; put16(b, g_inst); put16(b, g_item++); b.push_back((uint8_t)type); b.push_back((uint8_t)p.size());
@@ -899,7 +909,10 @@ int main(int argc, char** argv) {
             printf("[cluster] show (%s navigation active)\n", g_6wa ? "6WA" : "6WB");
             if (g_6wa) {
                 clearInst(k6waDrawA); clearInst(k6waDrawB);
-                if (g_hud) { clearInst(k6waHudA); clearInst(k6waHudB); }
+                if (g_hud) {
+                    clearInst(k6waHudA); clearInst(k6waHudB);
+                    visible(k6waHudStreet, true); visible(k6waHudDist, true); visible(k6waHudUnit, true);
+                }
                 visible(k6waArea, true); visible(k6waDist, true); visible(k6waUnit, true);   // 0x01 gates the HUD too
                 cur6waBuf = k6waDrawB; curHudBuf = k6waHudB;
             } else {
@@ -943,8 +956,12 @@ int main(int argc, char** argv) {
                 for (size_t i = 0; i < dist.size(); ++i) if (dist[i] == ',') dist[i] = '.';
                 if (dist.size() > 4) dist = dist.substr(0, 4);
                 std::string unit = unitText(n.unit);
-                if (dist != shownDist) { text(k6waDist, dist); shownDist = dist; }
-                if (unit != shownUnit) { text(k6waUnit, unit); shownUnit = unit; }
+                if (dist != shownDist) { text(k6waDist, dist); if (g_hud) text(k6waHudDist, dist); shownDist = dist; }
+                if (unit != shownUnit) { text(k6waUnit, unit); if (g_hud) text(k6waHudUnit, unit); shownUnit = unit; }
+                if (g_hud) {   // the street of the current step in the HUD's top line (k6waHudStreet)
+                    const std::string street = ctext::street(n.road);
+                    if (street != shownStreet) { streetText(k6waHudStreet, street); shownStreet = street; }
+                }
             } else {
                 if (big != drawn || ang != drawnAngle || n.lanes != drawnLanes || n.exits != drawnExits) {
                     printf("[cluster] big arrow: type %d (%lld m), next: type %d '%s'\n", big, n.dist, n.type2, n.road2.c_str());
@@ -998,7 +1015,7 @@ int main(int argc, char** argv) {
                 if (g_6wa) {
                     visible(k6waDist, false); visible(k6waUnit, false);
                     clearInst(k6waDrawA); clearInst(k6waDrawB);
-                    if (g_hud) { clearInst(k6waHudA); clearInst(k6waHudB); }
+                    if (g_hud) { clearInst(k6waHudA); clearInst(k6waHudB); hideHudTexts(); }
                     visible(k6waArea, false);
                 } else {
                     clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, "");
@@ -1014,7 +1031,7 @@ int main(int argc, char** argv) {
         if (g_6wa) {
             visible(k6waDist, false); visible(k6waUnit, false);
             clearInst(k6waDrawA); clearInst(k6waDrawB);
-            if (g_hud) { clearInst(k6waHudA); clearInst(k6waHudB); }
+            if (g_hud) { clearInst(k6waHudA); clearInst(k6waHudB); hideHudTexts(); }
             visible(k6waArea, false);
         } else {
             clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, ""); visible(kIconA, false); visible(kIconB, false);
