@@ -730,6 +730,12 @@ int main(int argc, char** argv) {
     int drawn = -1000; long long drawnAngle = -999; std::string drawnExits, drawnLanes;
     std::string shownStreet = "\x01", shownDist = "\x01", shownUnit = "\x01", shownShield;
     int lastBar = -1; unsigned lastBmw = 0;
+    // 6WA: a Check Control (seatbelt, coolant, fuel reserve) takes over the HUD, and when it ends the HUD shows "0" in
+    // the street and distance slots and a small orange arrow until the next manoeuvre (F10 6WA + HUD, car 2026-12-13,
+    // discussion #38 / #53). Everything was only sent on a change, so while nothing changed nothing put it back: the
+    // arrow and the texts go again every k6waRefreshMs, whether or not they changed (double-buffered, no flicker).
+    const long long k6waRefreshMs = 5000;
+    long long lastRefresh = 0;
     while (!g_stop && (!seconds || nowMs() - t0 < seconds * 1000LL)) {
         const long long t = nowMs();
         Nav n;
@@ -763,15 +769,22 @@ int main(int argc, char** argv) {
                 visible(kStreet, true); visible(kDist, true); visible(kUnit, true);
             }
             shown = true; drawn = -1000; lastBar = -1; barShown = false; drawnLanes = "\x01";
-            shownStreet = shownDist = shownUnit = "\x01"; shownShield.clear();
+            shownStreet = shownDist = shownUnit = "\x01"; shownShield.clear(); lastRefresh = t;
         }
         if (want && shown) {
             const int big = n.type;                       // the current step, always (bar = its distance)
             const long long ang = n.hasAngle ? n.angle : -999;
             if (g_6wa) {
-                if (big != drawn || ang != drawnAngle || n.exits != drawnExits) {
+                const bool changed = big != drawn || ang != drawnAngle || n.exits != drawnExits;
+                const bool due = t - lastRefresh >= k6waRefreshMs;   // the re-send after a Check Control (above)
+                if (due) {
+                    lastRefresh = t;
+                    shownDist = shownUnit = shownStreet = "\x01";
+                    if (g_hud) { visible(k6waHudStreet, true); visible(k6waHudDist, true); visible(k6waHudUnit, true); }
+                }
+                if (changed || due) {
                     const unsigned nextBuf = (cur6waBuf == k6waDrawA) ? k6waDrawB : k6waDrawA;
-                    printf("[cluster] 6WA arrow: type %d (%lld m, buf %02X)\n", big, n.dist, nextBuf);
+                    if (changed) printf("[cluster] 6WA arrow: type %d (%lld m, buf %02X)\n", big, n.dist, nextBuf);
                     g_inst = nextBuf; g_item = 0;
                     clearInst(nextBuf);
                     drawManeuver(carrow::style6wa(), big, n.hasAngle, n.angle, n.exits);
