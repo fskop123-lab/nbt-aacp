@@ -63,11 +63,11 @@ def is_reset(command):
 class FakeCar(paramiko.ServerInterface):
     PLACES = ('/var/opt/hmi', '/fs/ram3', '/opt/mm', '/opt/sys', '/opt/hmi', '/var/dump')
 
-    def __init__(self, prove_after=0.5, system='QNX', evo=False):
+    def __init__(self, prove_after=0.5, system='QNX', evo=False, coded=True):
         self.sh, self.key = find_sh(), paramiko.RSAKey.generate(2048)
         self.root = Path(tempfile.mkdtemp(prefix='fakecar-'))
         self.prefix = self.root.as_posix()
-        self.prove_after, self.system = prove_after, system
+        self.prove_after, self.system, self.coded = prove_after, system, coded
         self.crash = set()            # slots whose start goes wrong
         self.sent, self.boots = [], 0
         for folder in ('var/opt/hmi/data/rw/Plugins', 'opt/mm/lib/cinemo', 'opt/mm/bin', 'opt/sys/lib'):
@@ -89,6 +89,12 @@ class FakeCar(paramiko.ServerInterface):
         self.boots += 1
         shutil.rmtree(self.at('/fs/ram3'), ignore_errors=True)
         self.at('/fs/ram3').mkdir(parents=True)
+        if self.coded:                # else iDrive loads no plugin at all
+            self.load()
+        self.server = socket.create_server(('127.0.0.1', self.port))
+        threading.Thread(target=self.accept, args=(self.server,), daemon=True).start()
+
+    def load(self):
         slot_file = self.at(engine.SLOT_FILE)
         selected = slot_file.read_text().strip() if slot_file.exists() else 'a'
         folder = lambda s: self.at('%s/slot-%s' % (engine.RT_DIR, s))
@@ -106,8 +112,6 @@ class FakeCar(paramiko.ServerInterface):
                 (folder(run) / 'unproven').unlink()
                 (folder(run) / 'proven').touch()
             threading.Timer(self.prove_after, prove).start()
-        self.server = socket.create_server(('127.0.0.1', self.port))
-        threading.Thread(target=self.accept, args=(self.server,), daemon=True).start()
 
     def accept(self, server):
         while True:
@@ -339,6 +343,21 @@ def test_car(cache):
         car.close()
 
 
+def test_not_coded(cache):
+    easy.use_release(easy.downloaded(cache)[0])
+    car = FakeCar(coded=False)
+    connect = lambda: engine.Nbt('127.0.0.1', car.port, 'root', password=PASSWORD, log=quiet)
+    wait = lambda: easy.wait_until_good(connect, quiet, sleep=lambda s: time.sleep(0.1), limit=30, load_limit=1)
+    try:
+        nbt = connect()
+        engine.install(nbt, quiet)
+        engine.reboot(nbt, quiet)
+        nbt.close()
+        check(fails(wait, 'not active in the coding'), 'restart: iDrive not loading it points to the coding')
+    finally:
+        car.close()
+
+
 def test_wrong_cars():
     for what, options, part in (('an NBT Evo', {'evo': True}, 'not an original NBT'), ('a Linux box', {'system': 'Linux'}, 'not a BMW head unit')):
         car = FakeCar(**options)
@@ -380,7 +399,9 @@ if __name__ == '__main__':
     if '--real' in sys.argv:
         test_real(Path(sys.argv[sys.argv.index('--real') + 1]))
     else:
-        test_car(test_download())
+        releases = test_download()
+        test_car(releases)
+        test_not_coded(releases)
         test_wrong_cars()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
     sys.exit(1 if FAILED else 0)

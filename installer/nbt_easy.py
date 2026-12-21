@@ -55,8 +55,10 @@ NEEDS = """BEFORE YOU START (once per car)
     Not CIC, not NBT Evo. Check: Menu > Navigation > press OPTION > Navigation system version.
     The map name must contain the word NEXT.
 
-2.  REMOTE_HMI and TERMINAL_UI turned on in the HU_NBT coding.
-    Any coding tool can do it (E-Sys and others). This app cannot.
+2.  REMOTE_HMI and TERMINAL_UI active in the HU_NBT coding.
+    Some cars have them on already, others do not. If you do not know: this app tells you after
+    the restart when iDrive did not load CarPlay. Then turn them on with a coding tool (E-Sys and
+    others). This app cannot do it.
 
 3.  SSH unlocked on the head unit.
     Usual ways: FeatureInstaller, HU Tool, or the free serial-port method in the project's docs.
@@ -77,6 +79,10 @@ NOT NEEDED
     Plug it in and restart iDrive, and nothing of this project is loaded.)
 
 This is experimental software that changes your head unit. You use it at your own risk."""
+
+
+NOT_LOADED = ('The files are on the head unit, but iDrive did not load them. Most likely REMOTE_HMI and TERMINAL_UI are '
+              'not active in the coding: see "What do I need?". Turn them on, then restart iDrive.')
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -319,16 +325,18 @@ def write_options(nbt, log, wanted):
     return (set(wanted) & known) != on
 
 
-def wait_until_good(connect, say, clock=time.monotonic, sleep=time.sleep, down_limit=150, limit=600):
+def wait_until_good(connect, say, clock=time.monotonic, sleep=time.sleep, down_limit=150, limit=600,
+                    load_limit=240):
     """After a restart: wait for the head unit to go, come back, and mark the version as proven. connect() returns an
     Nbt or raises InstallError. Returns the version that runs."""
     start = clock()
-    gone = False
+    gone, back = False, None
     while clock() - start < limit:
         nbt = None
         try:
             nbt = connect()
             if gone:
+                back = back or clock()
                 car = read_car(nbt)
                 running, wanted = car['running'], car['selected']
                 if running and running != wanted:
@@ -336,6 +344,9 @@ def wait_until_good(connect, say, clock=time.monotonic, sleep=time.sleep, down_l
                                        'Save the logs and report it.' % car['versions'].get(running, 'the old one'))
                 if running and exists(nbt, '%s/slot-%s/%s' % (RT_DIR, running, SLOT_PROVEN)):
                     return car['versions'].get(running, '?')
+                # the loader writes this file at every start, whatever it then starts: without it iDrive never ran it
+                if clock() - back > load_limit and not exists(nbt, SLOT_INFO):
+                    raise RuntimeError(NOT_LOADED)
                 say('It is back. Checking the new version for 2 minutes: leave the ignition on, do not lock the car.')
             elif clock() - start > down_limit:
                 raise RuntimeError('The head unit does not seem to have restarted. Hold the power button for about '
@@ -557,7 +568,7 @@ class App:
     def do_install(self):
         if not self.box.askyesno(TITLE, 'Before you go on:\n\n'
                                  '  - battery charged, ignition on\n'
-                                 '  - REMOTE_HMI and TERMINAL_UI are coded\n'
+                                 '  - an original NBT (the map name has NEXT in it)\n'
                                  '  - you accept that this is experimental and at your own risk\n\n'
                                  'Install %s now?' % self.release[1]):
             return
