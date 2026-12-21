@@ -93,3 +93,34 @@ the third installs from the terminal (`--slot a` / `--slot b` the slot);
 - `installer/build_windows.ps1` builds the Windows .exe, `installer/build_mac.sh` the app on a Mac.
 - For tests in a QNX VM there are hidden options `--key <ssh-key>` and `--root <test folder>`, which install below a
   test folder instead of the system.
+
+## The Easy Installer (beginner, one window)
+
+`nbt_easy.py` is an unofficial, simpler front end for people who just want CarPlay without the command line. One window,
+four steps — **Download** (gets valinet's newest official release from GitHub and checks its SHA-256), **Connect**,
+**Install**, **Restart** — plus cluster/HUD options, back to the previous version, Save logs and Uninstall. Everything
+that touches the car still goes through `nbt_aa_installer.py` and its safety check, so nothing outside the project's two
+folders is ever changed. It builds no car software itself and bundles no payload; it downloads the official release.
+
+Run it: `pip install "paramiko>=3.4,<4"` then `python nbt_easy.py`. A ready-to-run Windows `.exe` and a Python zip are
+built by the **easy-installer** GitHub Action (`.github/workflows/easy-installer.yml`) and attached to each run as
+artifacts — no QNX toolchain or secrets needed, so it runs on a fork. To build locally: `installer/build_easy_windows.ps1`
+(Windows `.exe`) or `installer/build_easy_mac.sh` (macOS app).
+
+### Unlock SSH (first time, one button)
+
+A stock NBT answers no SSH login, and **this app cannot pick that lock**. The **Unlock SSH (first time)** button walks
+through the documented no-open-unit method (as deathwalker80/nbt-companion-classic and others do it):
+
+1. You make the unlock file with **HU Tool** (`Patching > NBT-SSH > Generate`) — a small `UPDxxxxx.bin`. **This app does
+   not make or contain that file; you bring your own.** It is a closed third-party artifact, not ours to ship.
+2. The app copies it onto an empty FAT32 stick, named `UPD` + 5 digits, and reads it back.
+3. In the car: stick in, `Settings > Software update > Update software`. It ends with an error — that is expected.
+4. The app restarts the head unit over the ENET cable (this works with no SSH yet). ~2 minutes later SSH answers on
+   port 31.
+5. The app runs the head unit's own `sysetshell` to set and store `SYS_DEBUG=0x01` (the same key the serial method sets,
+   see [../docs/SSH-ACCESS-SERIAL.md](../docs/SSH-ACCESS-SERIAL.md)), so SSH stays open (then on port 22) after the stick
+   comes out. Step 5 only keeps open an SSH that step 4 opened; it unlocks nothing by itself.
+
+Afterwards BMW diagnostics (ISTA) logs a harmless "accessed without authorisation" fault; it is reversible. The
+command-line form is `python nbt_ssh_unlock.py steps` (and `stick`, `find`, `permanent`, `revert`).

@@ -32,6 +32,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 import nbt_aa_installer as engine
+import nbt_ssh_unlock as unlock
 from nbt_aa_installer import RT_DIR, SLOT_FILE, SLOT_INFO, SLOT_MARK, SLOT_PROVEN, InstallError
 
 TITLE = 'NBT Easy Installer'
@@ -243,7 +244,7 @@ def find_car(log, hosts=None, ports=PORTS):
         log('The car (gateway %s) answers, the head unit does not' % gateway)
         raise InstallError('The cable works and the car answers, but the head unit does not let this app in. Either '
                            'iDrive is still starting (wait a minute, try again) or SSH was never unlocked on it. '
-                           'See "What do I need?".')
+                           'If it was never unlocked, use "Unlock SSH (first time)". See also "What do I need?".')
     raise InstallError('No car found. Check that the ENET cable is in on both ends and the ignition is on, then wait '
                        'a minute and try again. A VPN can also get in the way.')
 
@@ -417,7 +418,8 @@ class App:
         extra.grid(row=11, column=0, columnspan=3, sticky='w')
         self.extras = []
         for text, command in [('Cluster and HUD...', self.do_options), ('Back to previous version', self.do_back),
-                              ('Save logs', self.do_logs), ('Uninstall', self.do_uninstall)]:
+                              ('Save logs', self.do_logs), ('Uninstall', self.do_uninstall),
+                              ('Unlock SSH (first time)...', self.do_unlock)]:
             button = ttk.Button(extra, text=text, command=command)
             button.pack(side='left', padx=(0, 8))
             self.extras.append(button)
@@ -470,6 +472,7 @@ class App:
         state(self.extras[1], installed and previous_slot(self.car))
         state(self.extras[2], self.car)
         state(self.extras[3], installed)
+        state(self.extras[4], True)              # unlock SSH: a one-time setup, available before connecting
 
     def pump(self):
         while not self.events.empty():
@@ -500,6 +503,35 @@ class App:
             except (InstallError, RuntimeError) as exc:
                 error = str(exc)
             except Exception as exc:      # unexpected: show it instead of dying silently
+                error = '%s: %s' % (type(exc).__name__, exc)
+            self.events.put(lambda: finish(result, error))
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def background(self, job, done=None, fail=None):
+        """Like work(), but for the unlock window: errors go to fail() (its own status line), not a step line."""
+        if self.busy:
+            return
+        self.busy = True
+        self.refresh()
+
+        def finish(result, error):
+            self.busy = False
+            if error:
+                self.write('Error: ' + error)
+                if fail:
+                    fail(error)
+            elif done:
+                done(result)
+            self.refresh()
+
+        def run():
+            result = error = None
+            try:
+                result = job()
+            except (InstallError, RuntimeError) as exc:
+                error = str(exc)
+            except Exception as exc:
                 error = '%s: %s' % (type(exc).__name__, exc)
             self.events.put(lambda: finish(result, error))
 
@@ -679,6 +711,110 @@ class App:
                 self.set_status(1, describe(self.car))
                 self.set_status(3, 'Removed. Hold the power button for about 30 seconds to restart iDrive.')
             self.work(3, self.with_car(lambda nbt: engine.uninstall(nbt, self.log)), done)
+
+    def do_unlock(self):
+        """A one-time wizard: prepare the user's own HU Tool stick, restart over the cable, then make SSH permanent.
+        The app never makes the unlock file; the user brings their own (see nbt_ssh_unlock)."""
+        tk, ttk = self.tk, self.ttk
+        host = (self.hosts or [engine.DEFAULT_HOST])[0]
+        pick = {'bin': None, 'stick': None, 'found': None}
+        win = tk.Toplevel(self.root)
+        win.title('Unlock SSH (first time)')
+        win.transient(self.root)
+        frame = ttk.Frame(win, padding=16)
+        frame.pack(fill='both', expand=True)
+        intro = tk.Text(frame, width=94, height=15, wrap='word', padx=12, pady=10, font=('Segoe UI', 10))
+        intro.insert('1.0', unlock.STEPS)
+        intro.configure(state='disabled')
+        intro.pack(fill='x')
+        status = ttk.Label(frame, foreground='#555555', wraplength=660, justify='left',
+                           text='You bring your own UPDxxxxx.bin, made by HU Tool. This app does not make it.')
+
+        def say(text):
+            status.configure(text=text)
+
+        row1 = ttk.Frame(frame)
+        row1.pack(fill='x', pady=(10, 0))
+        binlbl = ttk.Label(row1, text='no file chosen', foreground='#555555')
+
+        def choose_bin():
+            path = self.files.askopenfilename(title='Your UPDxxxxx.bin from HU Tool',
+                                              filetypes=[('NBT unlock file', '*.bin'), ('All files', '*.*')])
+            if path:
+                pick['bin'] = path
+                binlbl.configure(text=os.path.basename(path))
+        ttk.Button(row1, text='1. Choose unlock file (.bin)', command=choose_bin).pack(side='left')
+        binlbl.pack(side='left', padx=8)
+
+        row2 = ttk.Frame(frame)
+        row2.pack(fill='x', pady=(6, 0))
+        sticklbl = ttk.Label(row2, text='no stick chosen', foreground='#555555')
+
+        def choose_stick():
+            path = self.files.askdirectory(title='The USB stick (its drive)')
+            if path:
+                pick['stick'] = path
+                sticklbl.configure(text=path)
+        ttk.Button(row2, text='2. Choose USB stick', command=choose_stick).pack(side='left')
+        sticklbl.pack(side='left', padx=8)
+
+        row3 = ttk.Frame(frame)
+        row3.pack(fill='x', pady=(6, 0))
+        ttk.Label(row3, text='Last 5 of VIN (optional):').pack(side='left')
+        vin = tk.StringVar()
+        ttk.Entry(row3, textvariable=vin, width=10).pack(side='left', padx=6)
+
+        def prepare():
+            if not pick['bin'] or not pick['stick']:
+                say('Choose your .bin file and the USB stick first.')
+                return
+            digits = vin.get()                    # read the field here, not in the worker thread (Tk is not thread-safe)
+            self.background(lambda: unlock.prepare_stick(pick['bin'], pick['stick'], digits),
+                            lambda written: say('Stick ready: %s. Put it in the car: Settings > Software update > '
+                                                'Update software (it ends with an error, that is normal). Then step 4.'
+                                                % os.path.basename(str(written))), say)
+        ttk.Button(row3, text='3. Prepare stick', command=prepare).pack(side='left', padx=(12, 0))
+
+        row4 = ttk.Frame(frame)
+        row4.pack(fill='x', pady=(10, 0))
+
+        def restart():
+            say('Restarting the head unit over the cable. Leave the stick in.')
+            self.background(lambda: engine.reboot(None, self.log, host=host),
+                            lambda _: say('Restarting. About 2 minutes after it comes back, click step 5.'), say)
+        ttk.Button(row4, text='4. Restart head unit', command=restart).pack(side='left')
+
+        def find():
+            def ok(found):
+                pick['found'] = found
+                say('SSH is open on %s port %d. Type the head unit password, then step 6.' % found)
+            self.background(lambda: find_car(self.log, self.hosts, self.ports), ok, say)
+        ttk.Button(row4, text='5. Find SSH', command=find).pack(side='left', padx=(8, 0))
+
+        row5 = ttk.Frame(frame)
+        row5.pack(fill='x', pady=(10, 0))
+        ttk.Label(row5, text='Head unit password:').pack(side='left')
+        ttk.Entry(row5, textvariable=self.password, show='*', width=22).pack(side='left', padx=6)
+
+        def permanent():
+            password = self.password.get()
+            if not password:
+                say('Type the head unit password first.')
+                return
+
+            def job():
+                found = pick['found'] or find_car(lambda text: None, self.hosts, self.ports)
+                nbt = engine.Nbt(found[0], found[1], 'root', password=password, log=self.log)
+                try:
+                    return unlock.make_permanent(nbt, self.log)
+                finally:
+                    nbt.close()
+            self.background(job, lambda _: say('SSH is permanent. Take the stick out, close this window, and use '
+                                               '"Find my car". From now on it is just plug in and click.'), say)
+        ttk.Button(row5, text='6. Make SSH permanent', command=permanent).pack(side='left', padx=(12, 0))
+
+        status.pack(anchor='w', pady=(12, 0))
+        ttk.Button(frame, text='Close', command=win.destroy).pack(anchor='e', pady=(10, 0))
 
 
 def main():
