@@ -76,9 +76,12 @@ class FakeCar(paramiko.ServerInterface):
             (self.root / 'opt/mm/bin/NmeCmdLine').write_bytes(b'#!/bin/sh\n')
             (self.root / 'opt/mm/bin/NmeCmdLine').chmod(0o755)
         (self.root / 'opt/mm/lib/cinemo/cinemo_classes.xml').write_bytes(b'x')
-        with socket.socket() as s:
-            s.bind(('127.0.0.1', 0))
-            self.port = s.getsockname()[1]
+        self.down = False             # True while iDrive is "restarting": the one socket stays, but refuses logins
+        self.server = socket.socket()
+        self.server.bind(('127.0.0.1', 0))
+        self.server.listen(8)
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self.accept, args=(self.server,), daemon=True).start()
         self.boot()
 
     def at(self, path):
@@ -91,25 +94,6 @@ class FakeCar(paramiko.ServerInterface):
         self.at('/fs/ram3').mkdir(parents=True)
         if self.coded:                # else iDrive loads no plugin at all
             self.load()
-        self.server = self.listen()
-        threading.Thread(target=self.accept, args=(self.server,), daemon=True).start()
-
-    def listen(self):
-        """Listen on the fixed port again after a restart. SO_REUSEADDR and a short retry: on Windows the just-closed
-        port lingers (TIME_WAIT) and create_server does not set SO_REUSEADDR there, so a plain rebind fails."""
-        last = None
-        for _ in range(60):
-            server = socket.socket()
-            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                server.bind(('127.0.0.1', self.port))
-                server.listen(8)
-                return server
-            except OSError as exc:
-                last = exc
-                server.close()
-                time.sleep(0.1)
-        raise last
 
     def load(self):
         slot_file = self.at(engine.SLOT_FILE)
@@ -139,6 +123,9 @@ class FakeCar(paramiko.ServerInterface):
             threading.Thread(target=self.serve, args=(client,), daemon=True).start()
 
     def serve(self, client):
+        if self.down:                         # iDrive is restarting: refuse the login, so the installer sees it down
+            client.close()
+            return
         transport = paramiko.Transport(client)
         transport.add_server_key(self.key)
         try:
@@ -146,17 +133,13 @@ class FakeCar(paramiko.ServerInterface):
         except (paramiko.SSHException, EOFError, OSError):
             pass                              # a port probe
 
-    def stop_listening(self):
-        try:
-            self.server.shutdown(socket.SHUT_RDWR)        # Linux: close() alone does not end a waiting accept()
-        except OSError:
-            pass                                          # Windows: not connected; close() is enough there
-        self.server.close()
-
     def restart(self):
-        self.stop_listening()
+        """iDrive goes down, then comes back. The one socket stays up (no rebind: on Windows a rebind can dual-bind a
+        port in TIME_WAIT and the new socket then never gets the connections); logins are refused while down."""
+        self.down = True
         time.sleep(1.0)
         self.boot()
+        self.down = False
 
     # paramiko's side
     def check_auth_password(self, username, password):
@@ -199,7 +182,8 @@ class FakeCar(paramiko.ServerInterface):
         channel.close()
 
     def close(self):
-        self.stop_listening()
+        self.down = True
+        self.server.close()
         time.sleep(self.prove_after + 0.1)
         shutil.rmtree(self.root, ignore_errors=True)
 
