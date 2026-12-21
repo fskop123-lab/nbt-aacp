@@ -7,7 +7,9 @@ in for the head unit's file system, and restarts as aa_loader.c does: /fs/ram3 e
 import hashlib
 import io
 import json
+import logging
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -25,6 +27,7 @@ import nbt_aa_installer as engine  # noqa: E402
 import nbt_easy as easy  # noqa: E402
 
 PASSWORD = 'only-for-this-test'
+logging.getLogger('paramiko').setLevel(logging.CRITICAL)      # a port probe is no login: paramiko prints a traceback
 FAILED = []
 
 
@@ -52,6 +55,11 @@ def find_sh():
     sys.exit('needs a sh')
 
 
+def is_reset(command):
+    """engine.ssh_reset()'s command, not one that only names the file nbt_reset (the install writes it)."""
+    return command.endswith('$S/nbt_reset')
+
+
 class FakeCar(paramiko.ServerInterface):
     PLACES = ('/var/opt/hmi', '/fs/ram3', '/opt/mm', '/opt/sys', '/opt/hmi', '/var/dump')
 
@@ -66,6 +74,7 @@ class FakeCar(paramiko.ServerInterface):
             (self.root / folder).mkdir(parents=True)
         if not evo:
             (self.root / 'opt/mm/bin/NmeCmdLine').write_bytes(b'#!/bin/sh\n')
+            (self.root / 'opt/mm/bin/NmeCmdLine').chmod(0o755)
         (self.root / 'opt/mm/lib/cinemo/cinemo_classes.xml').write_bytes(b'x')
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
@@ -116,8 +125,15 @@ class FakeCar(paramiko.ServerInterface):
         except (paramiko.SSHException, EOFError, OSError):
             pass                              # a port probe
 
-    def restart(self):
+    def stop_listening(self):
+        try:
+            self.server.shutdown(socket.SHUT_RDWR)        # Linux: close() alone does not end a waiting accept()
+        except OSError:
+            pass                                          # Windows: not connected; close() is enough there
         self.server.close()
+
+    def restart(self):
+        self.stop_listening()
         time.sleep(1.0)
         self.boot()
 
@@ -134,22 +150,24 @@ class FakeCar(paramiko.ServerInterface):
 
     def run(self, channel, command):
         self.sent.append(command)
+        if is_reset(command):                 # before reading stdin: ssh_reset() leaves it open
+            time.sleep(0.2)                   # paramiko confirms the command only after check_channel_exec_request returns
+            channel.send_exit_status(0)
+            channel.close()
+            threading.Thread(target=self.restart, daemon=True).start()
+            return
         stdin = bytearray()
         while True:
             block = channel.recv(65536)
             if not block:
                 break
             stdin.extend(block)
-        if 'nbt_reset' in command:
-            channel.send_exit_status(0)
-            channel.close()
-            threading.Thread(target=self.restart, daemon=True).start()
-            return
         if command.startswith('uname'):
-            code, out = 0, (self.system + '\nx86pc\n6.5.0\n').encode()
+            full = {'uname -s': self.system, 'uname -m': 'x86pc', 'uname -r': '6.5.0', 'uname -a': self.system + ' nbt 6.5.0 x86pc'}
+            code, out = 0, ''.join(full[part.strip()] + '\n' for part in command.split(';') if part.strip() in full).encode()
         else:
-            for place in self.PLACES:
-                command = command.replace(place, self.prefix + place)
+            # in one pass: /opt/hmi is also the end of /var/opt/hmi
+            command = re.sub('|'.join(self.PLACES), lambda m: self.prefix + m.group(), command)
             done = subprocess.run([self.sh, '-c', command], input=bytes(stdin), capture_output=True,
                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             code, out = done.returncode, done.stdout
@@ -160,7 +178,7 @@ class FakeCar(paramiko.ServerInterface):
         channel.close()
 
     def close(self):
-        self.server.close()
+        self.stop_listening()
         time.sleep(self.prove_after + 0.1)
         shutil.rmtree(self.root, ignore_errors=True)
 
@@ -315,7 +333,7 @@ def test_car(cache):
             engine.time.sleep = real_sleep
         check(on_car(easy.read_car)['versions'] == {} and not car.at(engine.PLUGIN_DIR).exists(), 'uninstall: gone')
         check(not any(PASSWORD in c for c in car.sent), 'the password is in no command')
-        refused = [c for c in car.sent if engine.refused(c) and 'nbt_reset' not in c]
+        refused = [c for c in car.sent if engine.refused(c) and not is_reset(c)]
         check(not refused, 'every one of the %d commands passes the safety check: %s' % (len(car.sent), refused))
     finally:
         car.close()
