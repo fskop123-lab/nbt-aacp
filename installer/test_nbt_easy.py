@@ -91,8 +91,25 @@ class FakeCar(paramiko.ServerInterface):
         self.at('/fs/ram3').mkdir(parents=True)
         if self.coded:                # else iDrive loads no plugin at all
             self.load()
-        self.server = socket.create_server(('127.0.0.1', self.port))
+        self.server = self.listen()
         threading.Thread(target=self.accept, args=(self.server,), daemon=True).start()
+
+    def listen(self):
+        """Listen on the fixed port again after a restart. SO_REUSEADDR and a short retry: on Windows the just-closed
+        port lingers (TIME_WAIT) and create_server does not set SO_REUSEADDR there, so a plain rebind fails."""
+        last = None
+        for _ in range(60):
+            server = socket.socket()
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                server.bind(('127.0.0.1', self.port))
+                server.listen(8)
+                return server
+            except OSError as exc:
+                last = exc
+                server.close()
+                time.sleep(0.1)
+        raise last
 
     def load(self):
         slot_file = self.at(engine.SLOT_FILE)

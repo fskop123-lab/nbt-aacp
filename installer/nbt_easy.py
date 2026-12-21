@@ -379,19 +379,42 @@ class App:
         self.release = self.address = self.car = self.login = None
         self.root = root = tk.Tk()
         root.title(TITLE)
-        root.minsize(680, 560)
+        root.minsize(720, 600)
+        ACCENT, INK, MUTE, LINE, BG = '#1f6feb', '#1b1f24', '#57606a', '#d7dbe0', '#ffffff'
+        self.MUTE = MUTE
+        root.configure(background=BG)
         style = ttk.Style(root)
-        style.configure('Head.TLabel', font=('Segoe UI', 16, 'bold'))
-        style.configure('Step.TLabel', font=('Segoe UI', 11, 'bold'))
-        frame = ttk.Frame(root, padding=16)
+        try:
+            style.theme_use('clam')               # a flat, modern look that is the same on Windows, Mac and Linux
+        except tk.TclError:
+            pass
+        head_font = 'Segoe UI' if sys.platform == 'win32' else 'TkDefaultFont'
+        mono_font = 'Consolas' if sys.platform == 'win32' else 'TkFixedFont'
+        for name in ('.', 'TFrame', 'TLabel', 'TCheckbutton', 'TRadiobutton'):
+            style.configure(name, background=BG, foreground=INK)
+        style.configure('Head.TLabel', font=(head_font, 17, 'bold'), foreground=INK)
+        style.configure('Step.TLabel', font=(head_font, 11, 'bold'), foreground=ACCENT)
+        style.configure('Mute.TLabel', foreground=MUTE)
+        style.configure('TButton', padding=(10, 6))
+        style.configure('Accent.TButton', foreground='#ffffff', padding=(10, 7), borderwidth=0)
+        style.map('Accent.TButton',
+                  background=[('disabled', '#a6c0ef'), ('pressed', '#17509f'), ('active', '#2a7bf0'),
+                              ('!disabled', ACCENT)],
+                  foreground=[('disabled', '#eef2fb'), ('!disabled', '#ffffff')])
+        style.configure('TProgressbar', background=ACCENT, troughcolor='#eef0f3', borderwidth=0, thickness=8)
+        style.configure('TSeparator', background=LINE)
+        style.configure('TEntry', fieldbackground='#ffffff', padding=3)
+        self.mono = (mono_font, 9)
+        frame = ttk.Frame(root, padding=20)
         frame.pack(fill='both', expand=True)
         frame.columnconfigure(1, weight=1)
         ttk.Label(frame, text='CarPlay and Android Auto for the BMW NBT', style='Head.TLabel').grid(
             row=0, column=0, columnspan=2, sticky='w')
         ttk.Button(frame, text='What do I need?', command=self.show_needs).grid(row=0, column=2, sticky='e')
-        ttk.Label(frame, foreground='#555555',
+        ttk.Label(frame, style='Mute.TLabel',
                   text='Unofficial helper. Installs the official nbt-aacp releases by valinet and contributors.').grid(
             row=1, column=0, columnspan=3, sticky='w', pady=(2, 10))
+        ttk.Separator(frame, orient='horizontal').grid(row=1, column=0, columnspan=3, sticky='sew')
         self.buttons, self.status = [], []
         commands = [self.do_download, self.do_connect, self.do_install, self.do_restart]
         for i, (name, action) in enumerate(self.STEPS):
@@ -400,7 +423,7 @@ class App:
                 row=row, column=0, sticky='nw', pady=(8, 0))
             line = ttk.Label(frame, text='', wraplength=370, justify='left')
             line.grid(row=row, column=1, sticky='w', padx=8, pady=(8, 0))
-            button = ttk.Button(frame, text=action, command=commands[i], width=22)
+            button = ttk.Button(frame, text=action, command=commands[i], width=22, style='Accent.TButton')
             button.grid(row=row, column=2, sticky='ne', pady=(6, 0))
             self.status.append(line)
             self.buttons.append(button)
@@ -413,9 +436,11 @@ class App:
         entry.bind('<Return>', lambda event: self.do_connect())
         ttk.Label(login, text='(never saved)', foreground='#555555').pack(side='left')
         self.bar = ttk.Progressbar(frame, maximum=1.0)
-        self.bar.grid(row=10, column=0, columnspan=3, sticky='ew', pady=(14, 8))
+        self.bar.grid(row=10, column=0, columnspan=3, sticky='ew', pady=(16, 10))
+        ttk.Separator(frame, orient='horizontal').grid(row=11, column=0, columnspan=3, sticky='ew')
+        ttk.Label(frame, text='More', style='Step.TLabel').grid(row=12, column=0, sticky='w', pady=(10, 2))
         extra = ttk.Frame(frame)
-        extra.grid(row=11, column=0, columnspan=3, sticky='w')
+        extra.grid(row=13, column=0, columnspan=3, sticky='w', pady=(0, 2))
         self.extras = []
         for text, command in [('Cluster and HUD...', self.do_options), ('Back to previous version', self.do_back),
                               ('Save logs', self.do_logs), ('Uninstall', self.do_uninstall),
@@ -423,10 +448,11 @@ class App:
             button = ttk.Button(extra, text=text, command=command)
             button.pack(side='left', padx=(0, 8))
             self.extras.append(button)
-        ttk.Label(frame, text='Details').grid(row=12, column=0, sticky='w', pady=(12, 2))
-        self.output = scrolledtext.ScrolledText(frame, height=9, state='disabled', font=('Consolas', 9))
-        self.output.grid(row=13, column=0, columnspan=3, sticky='nsew')
-        frame.rowconfigure(13, weight=1)
+        ttk.Label(frame, text='Details', style='Mute.TLabel').grid(row=14, column=0, sticky='w', pady=(12, 2))
+        self.output = scrolledtext.ScrolledText(frame, height=8, state='disabled', font=self.mono,
+                                                background='#f6f8fa', relief='flat', borderwidth=8)
+        self.output.grid(row=15, column=0, columnspan=3, sticky='nsew')
+        frame.rowconfigure(15, weight=1)
         self.set_status(0, 'Needs internet. You can do this at home.')
         self.set_status(1, 'ENET cable in, ignition on. Type the password, then click.')
         self.set_status(2, 'Do steps 1 and 2 first.')
