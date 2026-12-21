@@ -263,11 +263,13 @@ def find_car(log, hosts=None, ports=PORTS):
                 return host, port
     if gateway:
         log('The car (gateway %s) answers, the head unit does not' % gateway)
-        raise InstallError('The cable works and the car answers, but the head unit does not let this app in. Either '
-                           'iDrive is still starting (wait a minute, try again) or SSH was never unlocked on it. '
-                           'If it was never unlocked, use "Unlock SSH (first time)". See also "What do I need?".')
-    raise InstallError('No car found. Check that the ENET cable is in on both ends and the ignition is on, then wait '
-                       'a minute and try again. A VPN can also get in the way.')
+        raise InstallError('The cable works, but the head unit does not let this app in:\n'
+                           '- iDrive is still starting: wait a minute, try again.\n'
+                           '- SSH was never unlocked: use "Unlock SSH (first time)".')
+    raise InstallError('No car found. Check these, then try again:\n'
+                       '- ENET cable in at both ends.\n'
+                       '- Ignition on for a minute.\n'
+                       '- VPN off.')
 
 
 def read_car(nbt):
@@ -385,14 +387,16 @@ def wait_until_good(connect, say, clock=time.monotonic, sleep=time.sleep, down_l
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# the look: one dark scheme, graphite with the amber of BMW's instrument lighting. Colours by what they are for.
+# the look: one dark scheme, graphite with the red of an F10's instrument lighting at night (measured in
+# a photo: 'accent' the needles, 'lit' where they glow most). As red is the accent, what failed is in the yellow of a
+# warning light. Colours by what they are for.
 UI = {
     'page': '#17191C', 'side': '#1F2226', 'raised': '#2C3035', 'hover': '#3A3F46', 'field': '#131517',
     'line': '#4A5058', 'text': '#F2F3F4', 'soft': '#C9CDD2', 'muted': '#9FA5AC', 'off': '#7D848C',
-    'accent': '#F2A33A', 'accent_hover': '#FFBA5E', 'on_accent': '#1F1403', 'now': '#38301F',
-    'ok': '#74D3A0', 'on_ok': '#08220F', 'bad': '#FF9184', 'on_bad': '#2B0703', 'glass': '#0C0D0F', 'unlit': '#22262B',
+    'accent': '#C73123', 'accent_hover': '#D93425', 'on_accent': '#FFFFFF', 'lit': '#DE3425', 'now': '#351D1B',
+    'ok': '#74D3A0', 'on_ok': '#08220F', 'bad': '#F2C14E', 'on_bad': '#241A02', 'glass': '#0C0D0F', 'unlit': '#22262B',
 }
-TILES = ('#F2A33A', '#74D3A0', '#6DB7E8', '#C9CDD2', '#6DB7E8', '#C9CDD2', '#F2A33A', '#74D3A0')
+TILES = ('#DE3425', '#74D3A0', '#6DB7E8', '#C9CDD2', '#6DB7E8', '#C9CDD2', '#DE3425', '#74D3A0')
 
 
 def sharp_text():
@@ -501,10 +505,10 @@ def set_style(root, ttk):
     button('Accent.TButton', side, c['accent'], c['on_accent'], None, c['accent_hover'], pad, fonts['bold'], side)
     button('Now.Accent.TButton', now, c['accent'], c['on_accent'], None, c['accent_hover'], pad, fonts['bold'], now)
     button('Quiet.TButton', side, side, c['soft'], None, c['raised'], slim, base, side)
-    button('Danger.TButton', side, side, c['bad'], None, c['raised'], slim, base, side)
+    button('Danger.TButton', side, side, c['muted'], None, c['raised'], slim, base, side)
     button('Page.TButton', page, c['raised'], c['text'], None, c['hover'], pad, base, page)
     for name, back in (('TEntry', side), ('Now.TEntry', now)):
-        skin(name + '.skin', box(back, c['field'], c['line']), ('focus', box(back, c['field'], c['accent'], thick=2)))
+        skin(name + '.skin', box(back, c['field'], c['line']), ('focus', box(back, c['field'], c['lit'], thick=2)))
         style.layout(name, [(name + '.skin', {'sticky': 'nswe', 'children': [
             ('Entry.padding', {'sticky': 'nswe', 'children': [('Entry.textarea', {'sticky': 'nswe'})]})]})])
         style.configure(name, padding=(px(9), px(6)), insertcolor=c['text'], foreground=c['text'],
@@ -514,7 +518,7 @@ def set_style(root, ttk):
                         indicatorbackground=c['field'], indicatorforeground=c['on_accent'],
                         upperbordercolor=c['muted'], lowerbordercolor=c['muted'])
         style.map(name, background=[('active', c['side'])], indicatorbackground=[('selected', c['accent'])])
-    for name, fill in (('Bar.trough', c['raised']), ('Bar.pbar', c['accent'])):
+    for name, fill in (('Bar.trough', c['raised']), ('Bar.pbar', c['lit'])):
         images.append(picture(root, px(24), px(8), page, [(0, 0, px(24), px(8), px(4), fill, None, 0)]))
         style.element_create(name, 'image', images[-1], border=(px(4), 0), sticky='nswe')
     style.layout('Horizontal.TProgressbar', [('Bar.trough', {'sticky': 'ew', 'children': [
@@ -554,6 +558,45 @@ def dark_title(window):
             pass
 
 
+# What stands out in the large message: for people who only glance at it.
+BOLD = re.compile('|'.join((
+    'iDrive is still starting', 'SSH was never unlocked', 'wait a minute', 'ENET cable in', 'Ignition on', '(?:leave the )?ignition on',
+    'VPN off', 'REMOTE_HMI and TERMINAL_UI', 'do not lock the car', 'Leave the cable in', 'type its password',
+    'hold BACK', 'Hold the power button', 'Now restart iDrive', 'Restart iDrive', 'needs internet', 'No internet',
+    'wrong user or password', r'\b20\d\d\.\d+\.\d+[\w.+-]*\w', r'"[^"\n]+"')))
+
+
+class Message:
+    """The text under the large line: read only, as high as it needs, with the words of BOLD in bold."""
+
+    def __init__(self, parent, tk, fonts):
+        self.text = ''
+        self.box = tk.Text(parent, height=5, width=20, wrap='word', state='disabled', font=fonts['lead'], relief='flat',
+                           borderwidth=0, highlightthickness=0, padx=0, pady=0, background=UI['page'], takefocus=0,
+                           foreground=UI['soft'], selectbackground=UI['accent'], selectforeground=UI['on_accent'],
+                           cursor='arrow')
+        self.box.tag_configure('bold', font=fonts['step'], foreground=UI['text'])
+        self.box.bind('<Configure>', lambda event: self.fit())
+
+    def configure(self, text):
+        self.text = text
+        self.box.configure(state='normal')
+        self.box.delete('1.0', 'end')
+        end = 0
+        for found in BOLD.finditer(text):
+            self.box.insert('end', text[end:found.start()], '', found.group(), 'bold')
+            end = found.end()
+        self.box.insert('end', text[end:])
+        self.box.configure(state='disabled')
+        self.fit()
+
+    def fit(self):
+        lines = self.box.tk.call(self.box, 'count', '-displaylines', '1.0', 'end')
+        lines = int(lines[0] if isinstance(lines, tuple) else lines or 1)
+        if int(self.box.cget('height')) != max(5, lines):
+            self.box.configure(height=max(5, lines))
+
+
 class Link:
     """The picture on the screen: this laptop, the cable and the head unit, as the app last saw them."""
 
@@ -573,12 +616,12 @@ class Link:
             return [(20 + 38 * (i % 4), 17 + 32 * (i // 4), 24, 24, 6, TILES[i] if on else UI['unlit'], None)
                     for i in range(8)]
 
-        package = [(47, 24, 26, 26, 6, UI['accent'], None)]
+        package = [(47, 24, 26, 26, 6, UI['lit'], None)]
         laptop = [(10, 2, 100, 70, 7, dark, line), (0, 76, 120, 8, 4, line, None)]
         unit = [(0, 2, 178, 82, 9, dark, line)]
         self.images = {('laptop', False): draw(120, 86, laptop), ('laptop', True): draw(120, 86, laptop + package),
                        ('unit', False): draw(178, 86, unit + tiles(False)), ('unit', True): draw(178, 86, unit + tiles(True)),
-                       'dot': draw(10, 10, [(0, 0, 10, 10, 5, UI['accent'], None)])}
+                       'dot': draw(10, 10, [(0, 0, 10, 10, 5, UI['lit'], None)])}
 
     def show(self, **now):
         """version: downloaded here; state: 'off', 'on', 'lost'; car, car_version: the lines under the head unit;
@@ -721,14 +764,14 @@ class App:
             return tk.Label(screen, background=UI['page'], foreground=UI[colour], font=fonts[font], anchor='w',
                             justify='left', padx=0, **more)
 
-        self.where = text('bold', 'accent')
+        self.where = text('bold', 'soft')
         self.where.grid(row=0, column=0, sticky='w')
         ttk.Button(screen, text='What do I need?', command=self.show_needs, style='Page.TButton').grid(
             row=0, column=1, sticky='e')
         self.state = text('state', 'text')
         self.state.grid(row=1, column=0, columnspan=2, sticky='w', pady=(px(4), px(2)))
-        self.message = text('lead', 'soft')
-        self.message.grid(row=2, column=0, columnspan=2, sticky='nw')
+        self.message = Message(screen, tk, fonts)
+        self.message.box.grid(row=2, column=0, columnspan=2, sticky='new')
         self.bar = ttk.Progressbar(screen, maximum=1.0)
         self.bar.grid(row=3, column=0, columnspan=2, sticky='ew')
         self.bar.grid_remove()
@@ -754,8 +797,6 @@ class App:
                                  command=lambda: self.show_details(not self.details.winfo_ismapped()))
         self.toggle.pack(side='left')
         self.copy = ttk.Button(foot, text='Copy details', style='Page.TButton', command=self.copy_details)
-        screen.bind('<Configure>', lambda event: self.message.configure(
-            wraplength=max(px(200), event.width - 2 * px(32))))
         self.set_status(0, 'Needs internet. You can do this at home.')
         self.set_status(1, 'ENET cable in, ignition on. Type the password, then click.')
         self.set_status(2, 'Newest version, or choose another one here.')
@@ -843,15 +884,17 @@ class App:
 
     def write(self, text):
         self.output.configure(state='normal')
+        colour = 'bad' if text.startswith('Error: ') else ''
         for line in text.split('\n'):
             line = re.sub(r' +(\d+ bytes)$', r'  \1', line)      # the size column is for a terminal's width
-            self.output.insert('end', line + '\n', 'bad' if line.startswith('Error: ') else '')
+            self.output.insert('end', line + '\n', colour)
         self.output.see('end')
         self.output.configure(state='disabled')
 
     def set_status(self, step, text):
         self.full[step] = text
-        self.message.configure(text=text)        # in full on the screen, two lines of it at the step
+        self.message.configure(text=text)        # in full on the screen, its first line at the step
+        text = text.split('\n')[0].rstrip(':')
         self.status[step].configure(text=text if len(text) <= 88 else text[:86].rsplit(' ', 1)[0] + ' ...')
 
     def refresh(self):
