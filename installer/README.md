@@ -33,7 +33,7 @@ two installed folders. **Save diagnostic logs** downloads the logs as a zip, e.g
 ## Slots and the USB stick
 
 The NBT keeps two complete versions, **slot A** and **slot B**. An install goes into the slot that is not running, so
-the version you had stays next to it; the **Slot** field (`--slot a` / `--slot b` on the command line) chooses one,
+the version you had stays next to it; **Install into slot** (`--slot a` / `--slot b` on the command line) chooses one,
 e.g. to keep a version you trust in A and try new ones in B. The new slot is used from the next start of iDrive.
 iDrive's **Settings > About** shows the version in each slot and which one is in use, and switches to the other one
 with **Reboot and use slot B** (or A).

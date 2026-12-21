@@ -25,6 +25,8 @@ Settings > About shows it for each slot.
   showed as "Luk¨io", "Žukausko" as "´ukausko"), so names with Š š Ž ž Œ œ € now go in UTF-16 like other non-Latin-1
   names.
 
+- **Installer window:** new look: what to do on the left, the state, progress and log on the right. It says whether an
+  action worked and what comes next; sharp text on scaled Windows displays. What it does on the car is unchanged.
 - **Installer:** every command is checked before it is sent: nothing outside the two installed folders, no `.` / `..`,
   no wildcards; `--dry-run` prints what would change without changing it. The slot cleanup no longer takes `.` and `..`
   for files (it removed the slot it had just written). What the code can change on the car: docs/CAR-SAFETY.md.

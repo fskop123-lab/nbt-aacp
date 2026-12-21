@@ -34,6 +34,7 @@ import locale
 import os
 import posixpath
 import queue
+import re
 import shlex
 import socket
 import struct
@@ -259,8 +260,29 @@ T = {
     'no_paramiko': ('Das Python-Paket "paramiko" fehlt: pip install paramiko',
                     'The Python package "paramiko" is missing: pip install paramiko'),
     'error': ('Fehler', 'Error'),
-    'slot': ('Slot', 'Slot'),
-    'slot_auto': ('der nicht laufende (Standard)', 'the one not running (default)'),
+    'slot': ('Installieren in Slot', 'Install into slot'),
+    'slot_auto': ('Automatisch', 'Automatic'),
+    'slot_hint': ('Automatisch nimmt den Slot, der nicht laeuft. Die jetzige Version bleibt im anderen.',
+                  'Automatic uses the slot that is not running. Your current version stays in the other one.'),
+    'subtitle': ('Installer fuer das BMW NBT', 'Installer for the BMW NBT'),
+    'ready': ('Bereit', 'Ready'),
+    'keep_on': ('Zuendung anlassen und das Kabel nicht abziehen.', 'Keep the ignition on and the cable plugged in.'),
+    'bad_port': ('Der Port muss eine Zahl sein, normalerweise 22.', 'The port must be a number, normally 22.'),
+    'no_payload': ('Installationspaket fehlt', 'Installation package missing'),
+    'no_payload_more': ('Der Ordner "payload" gehoert neben den Installer. Das Release noch einmal komplett entpacken.',
+                        'The "payload" folder belongs next to the installer. Unpack the whole release again.'),
+    'doing_install': ('Installiere ...', 'Installing ...'),
+    'doing_uninstall': ('Deinstalliere ...', 'Uninstalling ...'),
+    'doing_logs': ('Speichere die Logs ...', 'Saving the logs ...'),
+    'doing_reboot': ('Starte die Head Unit neu ...', 'Rebooting the head unit ...'),
+    'ok_install': ('Installiert', 'Installed'),
+    'ok_uninstall': ('Deinstalliert', 'Uninstalled'),
+    'ok_logs': ('Logs gespeichert', 'Logs saved'),
+    'ok_reboot': ('Neustart gesendet', 'Reboot sent'),
+    'failed_install': ('Nicht installiert', 'Install failed'),
+    'failed_uninstall': ('Nicht deinstalliert', 'Uninstall failed'),
+    'failed_logs': ('Logs nicht gespeichert', 'Logs not saved'),
+    'failed_reboot': ('Kein Neustart', 'Reboot failed'),
     'slot_target': ('Installiere in Slot %s (laeuft gerade: %s)', 'Installing into slot %s (running now: %s)'),
     'slot_none': ('keiner', 'none'),
     'slot_done': ('Slot %s ist komplett und wird ab dem naechsten Start verwendet.',
@@ -854,87 +876,272 @@ def run_cli(args):
         nbt.close()
 
 
+# The window's colours: light controls on the left, the dark "screen" with the state and the log on the right.
+UI = {
+    'panel': '#EEF1F3', 'field': '#FFFFFF', 'line': '#B9C4CB', 'ink': '#16232B', 'muted': '#51616B',
+    'accent': '#0B5C94', 'accent_hover': '#094B79', 'hover': '#DFE5E9', 'off': '#8A979F', 'danger': '#A3271C',
+    'screen': '#10232D', 'screen_text': '#C9D6DD', 'screen_strong': '#FFFFFF', 'trough': '#274350',
+    'ok': '#7FD6A0', 'warn': '#F2C063', 'bad': '#FF9A8C',
+}
+
+
+def log_tag(line):
+    """The colour of a log line: 'bad', 'warn', 'ok', 'strong' or '' (plain)."""
+    text = line.strip()
+    if text.startswith((tr('error') + ':', 'MISSING', 'NOT removed')):
+        return 'bad'
+    if text.startswith(('warning', 'Note:', 'Achtung:')):
+        return 'warn'
+    if text in (tr('done_install'), tr('done_uninstall'), tr('rebooted')):
+        return 'ok'
+    return 'strong' if text.startswith('---') else ''
+
+
+def ui_style(root, tk, ttk):
+    """The ttk styles; returns (px, fonts): px scales a length to the display, as Tk does itself for fonts only."""
+    from tkinter import font as tkfont
+    scale = max(1.0, root.winfo_fpixels('1i') / 96.0)
+
+    def px(n):
+        return int(round(n * scale))
+
+    base = tkfont.nametofont('TkDefaultFont')
+    # macOS counts 72 points to the inch: the same number is smaller there
+    size = 13 if sys.platform == 'darwin' else 10
+    family = base.actual('family')
+    fixed = next((f for f in ('Consolas', 'Menlo', 'DejaVu Sans Mono') if f in tkfont.families(root)),
+                 tkfont.nametofont('TkFixedFont').actual('family'))
+    base.configure(size=size)
+    fonts = {
+        'title': tkfont.Font(root, family=family, size=size + 6, weight='bold'),
+        'state': tkfont.Font(root, family=family, size=size + 8, weight='bold'),
+        'bold': tkfont.Font(root, family=family, size=size, weight='bold'),
+        'small': tkfont.Font(root, family=family, size=size - 1),
+        'log': tkfont.Font(root, family=fixed, size=size - 1),
+    }
+    style = ttk.Style(root)
+    style.theme_use('clam')     # the one theme that takes colours on Windows, macOS and Linux
+    c = UI
+    style.configure('.', background=c['panel'], foreground=c['ink'], font=base, focuscolor=c['accent'])
+    style.configure('Title.TLabel', font=fonts['title'])
+    style.configure('Muted.TLabel', foreground=c['muted'], font=fonts['small'])
+    style.configure('TEntry', fieldbackground=c['field'], bordercolor=c['line'], lightcolor=c['field'],
+                    darkcolor=c['field'], insertcolor=c['ink'], padding=(px(7), px(6)))
+    style.map('TEntry', bordercolor=[('disabled', c['line']), ('focus', c['accent'])],
+              lightcolor=[('disabled', c['panel']), ('focus', c['accent'])],
+              darkcolor=[('disabled', c['panel']), ('focus', c['accent'])], fieldbackground=[('disabled', c['panel'])],
+              foreground=[('disabled', c['off'])])
+
+    def button(name, back, text, border, hover, pad, font=base):
+        style.configure(name, background=back, foreground=text, bordercolor=border, lightcolor=back, darkcolor=back,
+                        relief='raised', borderwidth=1, padding=pad, font=font, focuscolor=text)
+        fills = [('disabled', c['panel']), ('pressed', hover), ('active', hover)]
+        style.map(name, background=fills, lightcolor=fills, darkcolor=fills,
+                  foreground=[('disabled', c['off'])], relief=[],
+                  bordercolor=[('disabled', c['panel'] if border == c['panel'] else c['line'])])
+
+    button('TButton', c['field'], c['ink'], c['line'], c['hover'], (px(12), px(7)))
+    button('Primary.TButton', c['accent'], '#FFFFFF', c['accent'], c['accent_hover'], (px(12), px(10)), fonts['bold'])
+    button('Danger.TButton', c['panel'], c['danger'], c['panel'], c['hover'], (px(12), px(7)))
+    # the slot: three buttons side by side, the chosen one filled
+    style.layout('Slot.TRadiobutton', style.layout('Toolbutton'))
+    style.configure('Slot.TRadiobutton', background=c['field'], bordercolor=c['line'], lightcolor=c['field'],
+                    darkcolor=c['field'], relief='raised', borderwidth=1, anchor='center', padding=(px(10), px(6)))
+    fills = [('disabled', 'selected', c['off']), ('disabled', c['panel']), ('selected', c['accent']),
+             ('active', c['hover'])]
+    style.map('Slot.TRadiobutton', background=fills, lightcolor=fills, darkcolor=fills, relief=[],
+              foreground=[('selected', '#FFFFFF'), ('disabled', c['off'])],
+              bordercolor=[('focus', c['ink']), ('disabled', c['line']), ('selected', c['accent'])])
+    style.configure('Screen.Horizontal.TProgressbar', background='#5BB0E0', troughcolor=c['trough'],
+                    bordercolor=c['trough'], lightcolor='#5BB0E0', darkcolor='#5BB0E0', borderwidth=0, thickness=px(6))
+    style.layout('Screen.Vertical.TScrollbar', [('Vertical.Scrollbar.trough', {'sticky': 'ns', 'children': [
+        ('Vertical.Scrollbar.thumb', {'expand': '1', 'sticky': 'nswe'})]})])
+    style.configure('Screen.Vertical.TScrollbar', background='#48636F', troughcolor=c['screen'],
+                    bordercolor=c['screen'], lightcolor='#48636F', darkcolor='#48636F', gripcount=0, width=px(10))
+    # nothing to scroll: the thumb disappears
+    gone = [('disabled', c['screen']), ('active', '#64818E')]
+    style.map('Screen.Vertical.TScrollbar', background=gone, lightcolor=gone, darkcolor=gone)
+    return px, fonts
+
+
 def run_gui(args):
     import tkinter as tk
-    from tkinter import filedialog, messagebox, scrolledtext, ttk
+    from tkinter import filedialog, messagebox, ttk
 
+    if sys.platform == 'win32':     # sharp text on scaled displays, instead of a window Windows enlarges
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
     root = tk.Tk()
     root.title(APP_NAME)
-    root.minsize(640, 460)
-    frame = ttk.Frame(root, padding=12)
-    frame.pack(fill='both', expand=True)
-    ttk.Label(frame, text=tr('intro'), wraplength=600).grid(row=0, column=0, columnspan=4, sticky='w', pady=(0, 10))
-    fields = {}
-    for row, (key, default, show) in enumerate([('host', args.host, ''), ('port', str(args.port), ''),
-                                                 ('user', args.user, ''), ('password', '', '*')], start=1):
-        ttk.Label(frame, text=tr(key)).grid(row=row, column=0, sticky='w', pady=2)
-        var = tk.StringVar(value=default)
-        ttk.Entry(frame, textvariable=var, show=show, width=32).grid(row=row, column=1, sticky='w', pady=2)
-        fields[key] = var
+    root.configure(background=UI['panel'])
+    px, fonts = ui_style(root, tk, ttk)
+    root.columnconfigure(1, weight=1)
+    root.rowconfigure(0, weight=1)
+
+    # --- left: what to connect to and what to do
+    side = ttk.Frame(root, padding=(px(22), px(16)))
+    side.grid(row=0, column=0, sticky='ns')
+    side.columnconfigure(0, weight=1)
+    ttk.Label(side, text='CarPlay / Android Auto', style='Title.TLabel').grid(row=0, column=0, sticky='w')
+    package = ttk.Label(side, text=tr('subtitle'), style='Muted.TLabel', wraplength=px(290))
+    package.grid(row=1, column=0, sticky='w', pady=(px(2), px(14)))
+
+    fields, inputs = {}, []
+    form = ttk.Frame(side)
+    form.grid(row=2, column=0, sticky='ew')
+    form.columnconfigure(0, weight=1)
+    for key, default, show, row, column, chars in [('host', args.host, '', 0, 0, 22), ('port', str(args.port), '', 0, 1, 7),
+                                                   ('password', '', '\u2022', 2, 0, 22), ('user', args.user, '', 2, 1, 7)]:
+        gap = (0, px(10)) if column == 0 else 0
+        ttk.Label(form, text=tr(key)).grid(row=row, column=column, sticky='w', padx=gap)
+        fields[key] = tk.StringVar(value=default)
+        entry = ttk.Entry(form, textvariable=fields[key], show=show, width=chars, font='TkDefaultFont')
+        entry.grid(row=row + 1, column=column, sticky='ew', padx=gap, pady=(px(3), px(10)))
+        inputs.append(entry)
+        if key == 'password':
+            entry.focus_set()
+
     # the slot to install into (2026-12-06): by default the one not running
-    slot_choices = [tr('slot_auto'), 'A', 'B']
-    ttk.Label(frame, text=tr('slot')).grid(row=5, column=0, sticky='w', pady=2)
-    fields['slot'] = tk.StringVar(value={'a': 'A', 'b': 'B'}.get(args.slot or '', slot_choices[0]))
-    ttk.Combobox(frame, textvariable=fields['slot'], values=slot_choices, state='readonly',
-                 width=30).grid(row=5, column=1, sticky='w', pady=2)
-    buttons = ttk.Frame(frame)
-    buttons.grid(row=6, column=0, columnspan=4, sticky='w', pady=10)
-    output = scrolledtext.ScrolledText(frame, height=16, state='disabled', font=('Courier', 9))
-    output.grid(row=7, column=0, columnspan=4, sticky='nsew')
-    frame.rowconfigure(7, weight=1)
-    frame.columnconfigure(3, weight=1)
-    messages = queue.Queue()
-    widgets = []
+    ttk.Label(side, text=tr('slot')).grid(row=3, column=0, sticky='w')
+    slots = ttk.Frame(side)
+    slots.grid(row=4, column=0, sticky='ew', pady=(px(4), px(5)))
+    fields['slot'] = tk.StringVar(value=args.slot or '')
+    for column, (value, text) in enumerate([('', tr('slot_auto')), ('a', 'A'), ('b', 'B')]):
+        slots.columnconfigure(column, weight=2 if not value else 1)
+        choice = ttk.Radiobutton(slots, text=text, value=value, variable=fields['slot'], style='Slot.TRadiobutton')
+        choice.grid(row=0, column=column, sticky='ew', padx=(0 if not column else px(4), 0))
+        inputs.append(choice)
+    ttk.Label(side, text=tr('slot_hint'), style='Muted.TLabel', wraplength=px(290),
+              justify='left').grid(row=5, column=0, sticky='w', pady=(0, px(12)))
+
+    # --- right: the state in large type, the log below it
+    screen = tk.Frame(root, background=UI['screen'], padx=px(26), pady=px(16))
+    screen.grid(row=0, column=1, sticky='nsew')
+    screen.columnconfigure(0, weight=1)
+    screen.rowconfigure(3, weight=1)
+    state = tk.Label(screen, background=UI['screen'], font=fonts['state'], anchor='w', justify='left')
+    state.grid(row=0, column=0, columnspan=2, sticky='ew')
+    detail = tk.Label(screen, background=UI['screen'], foreground=UI['screen_text'], anchor='nw', justify='left',
+                      height=3)
+    detail.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(px(6), 0))
+    bar = ttk.Progressbar(screen, style='Screen.Horizontal.TProgressbar')
+    bar.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(px(10), px(14)))
+    bar.grid_remove()
+    screen.rowconfigure(2, minsize=px(29))      # the log stays where it is when the bar comes and goes
+    output = tk.Text(screen, height=8, width=20, state='disabled', wrap='word', font=fonts['log'], relief='flat',
+                     borderwidth=0, highlightthickness=0, background=UI['screen'], foreground=UI['screen_text'],
+                     selectbackground=UI['accent'], selectforeground='#FFFFFF', spacing1=px(2))
+    output.grid(row=3, column=0, sticky='nsew')
+    scroll = ttk.Scrollbar(screen, style='Screen.Vertical.TScrollbar', command=output.yview)
+    scroll.grid(row=3, column=1, sticky='ns')
+    output.configure(yscrollcommand=scroll.set)
+    for tag, colour in (('bad', 'bad'), ('warn', 'warn'), ('ok', 'ok'), ('strong', 'screen_strong')):
+        output.tag_configure(tag, foreground=UI[colour])
+
+    def fit(event):
+        for label in (state, detail):
+            label.configure(wraplength=max(px(200), event.width - 2 * px(26)))
+
+    screen.bind('<Configure>', fit)
+
+    def show(text, more='', colour='screen_strong'):
+        state.configure(text=text, foreground=UI[colour])
+        detail.configure(text=more)
+
+    messages = queue.Queue()        # from the worker: (kind, text)
+    buttons = {}
+    total = [0]                     # the package's files, for the progress of an install
 
     def log(text):
-        messages.put(str(text))
+        messages.put(('log', str(text)))
+
+    def write(text):
+        output.configure(state='normal')
+        for line in text.split('\n'):
+            line = re.sub(r' +(\d+ bytes)$', r'  \1', line)     # the size column is for the terminal's width
+            output.insert('end', line + '\n', log_tag(line))
+        output.see('end')
+        output.configure(state='disabled')
+
+    def idle(action, ok, text):
+        bar.stop()
+        bar.grid_remove()
+        for widget in inputs + list(buttons.values()):
+            widget.configure(state='normal')
+        show(tr('ok_' + action if ok else 'failed_' + action), text, 'ok' if ok else 'bad')
+        # after an install the reboot is what is left to do
+        after_install = ok and action == 'install'
+        buttons['reboot'].configure(style='Primary.TButton' if after_install else 'TButton')
+        buttons['install'].configure(style='TButton' if after_install else 'Primary.TButton')
 
     def pump():
         while not messages.empty():
-            item = messages.get()
-            if item == '\0done':
-                for widget in widgets:
-                    widget.configure(state='normal')
-                continue
-            output.configure(state='normal')
-            output.insert('end', item + '\n')
-            output.see('end')
-            output.configure(state='disabled')
+            kind, text = messages.get()
+            if kind == 'log':
+                write(text)
+                if str(bar.cget('mode')) == 'determinate' and text.startswith(('  write ', '  same ')):
+                    bar.step(1)
+            else:
+                idle(kind, *text)
         root.after(100, pump)
 
     def start(action, extra=None):
-        if paramiko is None:
+        # the reboot also works without SSH: no paramiko or no password, then over ENET
+        if paramiko is None and action != 'reboot':
             messagebox.showerror(tr('error'), tr('no_paramiko'))
             return
         try:
             port = int(fields['port'].get())
         except ValueError:
-            messagebox.showerror(tr('error'), 'Port?')
+            messagebox.showerror(tr('error'), tr('bad_port'))
             return
         host, user, password = fields['host'].get().strip(), fields['user'].get().strip(), fields['password'].get()
-        slot = {'A': 'a', 'B': 'b'}.get(fields['slot'].get())
-        for widget in widgets:
+        slot = fields['slot'].get() or None
+        use_ssh = action != 'reboot' or (paramiko is not None and bool(password or args.key))
+        for widget in inputs + list(buttons.values()):
             widget.configure(state='disabled')
-        log('--- ' + time.strftime('%H:%M:%S') + ' ' + tr('busy'))
+        show(tr('doing_' + action), tr('keep_on') if action in ('install', 'uninstall') else tr('busy'))
+        if action == 'install' and total[0]:
+            bar.configure(mode='determinate', maximum=total[0] + 1, value=0)    # + 1: step() wraps at the maximum
+        else:
+            bar.configure(mode='indeterminate')
+            bar.start(15)
+        bar.grid()
+        log('--- ' + time.strftime('%H:%M:%S') + ' ' + tr('doing_' + action))
 
         def work():
-            nbt = None
+            nbt, ok, last = None, False, ['']
+
+            def note(text):         # the last line said is what the window shows as the result
+                last[0] = str(text)
+                log(text)
+
             try:
-                nbt = Nbt(host, port, user, password=password or None, key_file=args.key, log=log)
+                if use_ssh:
+                    nbt = Nbt(host, port, user, password=password or None, key_file=args.key, log=note)
                 if action == 'logs':
-                    save_logs(nbt, log, extra, args.root)
+                    save_logs(nbt, note, extra, args.root)
                 elif action == 'install':
-                    install(nbt, log, args.root, slot=slot)
+                    install(nbt, note, args.root, slot=slot)
+                elif action == 'reboot':
+                    reboot(nbt, note, host=host)
                 else:
-                    uninstall(nbt, log, args.root)
+                    uninstall(nbt, note, args.root)
+                ok = True
             except InstallError as exc:
+                last[0] = str(exc)
                 log('%s: %s' % (tr('error'), exc))
             except Exception as exc:  # unexpected: show it instead of dying silently
-                log('%s: %s: %s' % (tr('error'), type(exc).__name__, exc))
+                last[0] = '%s: %s' % (type(exc).__name__, exc)
+                log('%s: %s' % (tr('error'), last[0]))
             finally:
                 if nbt:
                     nbt.close()
-                messages.put('\0done')
+                text = last[0].split('\n')[0]
+                messages.put((action, (ok, text if len(text) <= 240 else text[:237] + '...')))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -949,48 +1156,35 @@ def run_gui(args):
             start('logs', target)
 
     def do_reboot():
-        if not messagebox.askyesno(APP_NAME, tr('confirm_reboot')):
-            return
-        try:
-            port = int(fields['port'].get())
-        except ValueError:
-            messagebox.showerror(tr('error'), 'Port?')
-            return
-        host, user, password = fields['host'].get().strip(), fields['user'].get().strip(), fields['password'].get()
-        use_ssh = paramiko is not None and bool(password or args.key)
-        for widget in widgets:
-            widget.configure(state='disabled')
-        log('--- ' + time.strftime('%H:%M:%S') + ' ' + tr('busy'))
+        if messagebox.askyesno(APP_NAME, tr('confirm_reboot')):
+            start('reboot')
 
-        def work():
-            nbt = None
-            try:
-                if use_ssh:
-                    nbt = Nbt(host, port, user, password=password or None, key_file=args.key, log=log)
-                reboot(nbt, log, host=host)
-            except InstallError as exc:
-                log('%s: %s' % (tr('error'), exc))
-            except Exception as exc:
-                log('%s: %s: %s' % (tr('error'), type(exc).__name__, exc))
-            finally:
-                if nbt:
-                    nbt.close()
-                messages.put('\0done')
+    side.rowconfigure(9, weight=1)      # empty: Uninstall at the bottom, away from the others
+    for row, key, command, look, gap in [(6, 'install', lambda: start('install'), 'Primary.TButton', px(8)),
+                                         (7, 'reboot', do_reboot, 'TButton', px(8)),
+                                         (8, 'logs', do_logs, 'TButton', px(8)),
+                                         (10, 'uninstall', do_uninstall, 'Danger.TButton', 0)]:
+        buttons[key] = ttk.Button(side, text=tr(key), command=command, style=look)
+        buttons[key].grid(row=row, column=0, sticky='new', pady=(0, gap))
 
-        threading.Thread(target=work, daemon=True).start()
-
-    for column, (key, command) in enumerate([('install', lambda: start('install')), ('uninstall', do_uninstall),
-                                             ('logs', do_logs), ('reboot', do_reboot)]):
-        button = ttk.Button(buttons, text=tr(key), command=command)
-        button.grid(row=0, column=column, padx=(0, 8))
-        widgets.append(button)
+    show(tr('ready'), tr('intro'))
     try:
         manifest = json.loads((payload_dir() / 'manifest.json').read_text(encoding='utf-8'))
-        log('Package: %s (%d files)' % (manifest.get('version', '?'), len(manifest['files'])))
+        total[0] = len(manifest['files'])
+        package.configure(text='%s\n%s' % (tr('subtitle'), manifest.get('version', '?')))
+        log('Package: %s (%d files)' % (manifest.get('version', '?'), total[0]))
     except Exception as exc:
         log('%s: payload: %s' % (tr('error'), exc))
+        show(tr('no_payload'), tr('no_payload_more'), 'bad')
     if paramiko is None:
         log(tr('no_paramiko'))
+        show(tr('error'), tr('no_paramiko'), 'bad')
+    root.update_idletasks()
+    # never lower than the left column needs: its last buttons would be cut off
+    least_w, least_h = side.winfo_reqwidth() + px(360), side.winfo_reqheight()
+    root.minsize(least_w, least_h)
+    root.geometry('%dx%d' % (max(least_w, min(px(940), root.winfo_screenwidth() - px(80))),
+                             max(least_h, min(px(600), root.winfo_screenheight() - px(80)))))
     pump()
     root.mainloop()
 
