@@ -266,6 +266,28 @@ def test_download():
     return cache
 
 
+def test_older():
+    cache = Path(tempfile.mkdtemp(prefix='easy-older-'))
+    tags = ['v2026.12.9.17-aaaa', 'v2026.12.14.48-bbbb', 'v2026.12.4.13-cccc', 'v2026.12.8.15-dddd', 'v2026.12.12.1-eeee']
+    data = {tag: made_up_release(cache, tag, BOOT_OLD) for tag in tags}
+
+    def fetch(url, progress=None):
+        if url == easy.RELEASES:
+            return json.dumps([{'tag_name': t, 'draft': t.endswith('eeee'), 'assets': [{'name': 'NBT-%s-python.zip' % t}]}
+                               for t in tags] + [{'tag_name': 'v2026.12.13.40-ffff', 'assets': []},
+                                                 {'tag_name': '../evil', 'assets': []}]).encode()
+        return github(url.split('/')[-2], data[url.split('/')[-2]])(url, progress)
+    found = easy.list_releases(fetch)
+    check([r['tag_name'] for r in found] == ['v2026.12.14.48-bbbb', 'v2026.12.9.17-aaaa', 'v2026.12.8.15-dddd'],
+          'older: newest first, without drafts, those with no package and those packed the old way')
+    folder, version, _ = easy.get_release(found[-1], quiet, cache=cache, fetch=fetch)
+    check(version == '2026.12.8.15-dddd' and easy.downloaded(cache) == [folder], 'older: %s downloaded and checked' % version)
+    data[tags[0]] += b'x'
+    broken = lambda url, progress=None: github(tags[0], data[tags[0]], sums='0' * 64)(url, progress)
+    check(fails(lambda: easy.get_release(found[1], quiet, cache=cache, fetch=broken), 'checksum'), 'older: a wrong checksum is refused')
+    check(fails(lambda: easy.list_releases(offline), 'needs internet'), 'older: no internet is explained')
+
+
 def test_car(cache):
     new, old = easy.downloaded(cache)
     car = FakeCar()
@@ -404,6 +426,7 @@ if __name__ == '__main__':
         test_real(Path(sys.argv[sys.argv.index('--real') + 1]))
     else:
         releases = test_download()
+        test_older()
         test_car(releases)
         test_not_coded(releases)
         test_wrong_cars()

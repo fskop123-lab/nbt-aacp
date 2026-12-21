@@ -37,6 +37,8 @@ from nbt_aa_installer import RT_DIR, SLOT_FILE, SLOT_INFO, SLOT_MARK, SLOT_PROVE
 
 TITLE = 'NBT Easy Installer'
 LATEST = 'https://api.github.com/repos/valinet/nbt-aacp/releases/latest'
+RELEASES = 'https://api.github.com/repos/valinet/nbt-aacp/releases?per_page=100'
+OLDEST = (2026, 12, 8)                 # releases before that are packed another way: use_release() refuses them
 DOWNLOADS = 'https://github.com/valinet/nbt-aacp/releases/download/'
 MAX_DOWNLOAD = 100 * 1024 * 1024
 PORTS = (22, 31)                       # 31: SSH unlocked with a USB file made by HU Tool (README, Requirements)
@@ -169,6 +171,24 @@ def get_latest(log, progress=None, cache=None, fetch=fetch):
             raise InstallError('No internet, and no version has been downloaded yet. Do step 1 once at home. (%s)' % exc)
         log('No internet (%s): using the version already here' % exc)
         return have[0], use_release(have[0]), 'no internet, using the one already downloaded'
+    return get_release(release, log, progress, cache, fetch)
+
+
+def list_releases(fetch=fetch):
+    """The official releases this app can install, newest first, as GitHub describes them."""
+    try:
+        found = json.loads(fetch(RELEASES).decode('utf-8'))
+    except (urllib.error.URLError, OSError) as exc:
+        raise InstallError('The list of versions could not be loaded. It needs internet. (%s)' % exc)
+    usable = [r for r in found if re.fullmatch(r'v[0-9A-Za-z.\-]+', str(r.get('tag_name', '')))
+              and version_key(r['tag_name']) >= OLDEST and not r.get('draft')
+              and any(str(a.get('name', '')).endswith('-python.zip') for a in r.get('assets', []))]
+    return sorted(usable, key=lambda r: version_key(r['tag_name']), reverse=True)
+
+
+def get_release(release, log, progress=None, cache=None, fetch=fetch):
+    """Download this release unless it is here already. Returns (folder, version, note)."""
+    cache = Path(cache or cache_dir())
     tag = str(release.get('tag_name', ''))
     if not re.fullmatch(r'v[0-9A-Za-z.\-]+', tag):
         raise InstallError('GitHub answered with a release name this app does not understand: %r' % tag)
@@ -180,7 +200,7 @@ def get_latest(log, progress=None, cache=None, fetch=fetch):
             log('%s: downloading it again' % exc)
     asset = next((a for a in release.get('assets', []) if str(a.get('name', '')).endswith('-python.zip')), None)
     if not asset:
-        raise InstallError('The newest release has no package this app can use.')
+        raise InstallError('This release has no package this app can use.')
     name = asset['name']
     sums = {}
     for line in fetch(DOWNLOADS + tag + '/SHA256SUMS.txt').decode('utf-8', 'replace').splitlines():
@@ -626,6 +646,7 @@ class App:
         root.configure(background=UI['side'])
         dark_title(root)
         self.px, self.fonts, self.images = px, fonts, _ = set_style(root, ttk)
+        self.online = None          # the releases on GitHub, once the list was asked for
         self.failed = None          # the step that went wrong last
         self.picked = False         # the version was chosen by hand: then also an older one is the next step
         self.opened = False         # the details were opened by an error, not by hand
@@ -639,13 +660,12 @@ class App:
         ttk.Label(side, text='CarPlay and Android Auto', style='Head.TLabel').grid(
             row=0, column=0, sticky='w', padx=px(10))
         ttk.Label(side, style='Mute.TLabel', wraplength=px(366), justify='left',
-                  text='For the BMW NBT. Unofficial helper: installs the official nbt-aacp releases by valinet and '
-                       'contributors.').grid(row=1, column=0, sticky='w', padx=px(10), pady=(px(2), px(8)))
+                  text='Unofficial helper for valinet\'s nbt-aacp releases').grid(row=1, column=0, sticky='w', padx=px(10), pady=(px(2), px(8)))
         self.marks = self.draw_marks()
         self.buttons, self.status, self.rows, self.full = [], [], [], [''] * 4
         commands = [self.do_download, self.do_connect, self.do_install, self.do_restart]
         for i, (name, action) in enumerate(self.STEPS):
-            step = ttk.Frame(side, padding=(px(10), px(6), px(8), px(7)))
+            step = ttk.Frame(side, padding=(px(10), px(4), px(8), px(5)))
             step.grid(row=2 + i, column=0, sticky='ew')
             step.columnconfigure(1, weight=1)
             mark = ttk.Label(step)
@@ -670,7 +690,7 @@ class App:
                 entry.grid(row=0, column=1, sticky='ew')
                 entry.bind('<Return>', lambda event: self.do_connect())
                 row.update(login=login, label=label, entry=entry)
-            if i == 2:              # only with more than one version on this computer
+            if i == 2:              # which version: those on this computer, and on request all on GitHub
                 self.choice = ttk.Combobox(step, state='readonly', font=fonts['base'])
                 self.choice.grid(row=2, column=1, columnspan=2, sticky='ew', pady=(px(5), 0))
                 self.choice.bind('<<ComboboxSelected>>', lambda event: self.pick_version())
@@ -738,7 +758,7 @@ class App:
             wraplength=max(px(200), event.width - 2 * px(32))))
         self.set_status(0, 'Needs internet. You can do this at home.')
         self.set_status(1, 'ENET cable in, ignition on. Type the password, then click.')
-        self.set_status(2, 'Needs a downloaded version and the car connected.')
+        self.set_status(2, 'Newest version, or choose another one here.')
         self.set_status(3, 'After an install, or any time you want.')
         have = downloaded()
         if have:
@@ -752,10 +772,10 @@ class App:
         if not have:
             self.message.configure(text='You can do this at home, it only needs internet. New here? Read "What do I '
                                         'need?" first.')
-        # never lower than the left side needs (with two lines at every step): its last buttons would be cut off
+        # never lower than the left side needs (with two lines at three of the steps): its last buttons would be cut off
         root.update_idletasks()
         lines = sum(line.winfo_reqheight() for line in self.status)
-        least_h = side.winfo_reqheight() + 4 * (2 * fonts['small'].metrics('linespace') + px(2)) - lines
+        least_h = side.winfo_reqheight() + 7 * fonts['small'].metrics('linespace') + 4 * px(2) - lines
         least_w = side.winfo_reqwidth() + px(430)
         root.minsize(least_w, least_h)
         root.geometry('%dx%d' % (max(least_w, min(px(1040), root.winfo_screenwidth() - px(80))),
@@ -894,31 +914,66 @@ class App:
         return not self.picked and version_key(there) >= version_key(self.release[1])
 
     def show_versions(self):
-        """The versions on this computer, to choose from."""
-        self.choices = downloaded()
-        there = self.car['versions'].values() if self.car else ()
-        names = [p.name.lstrip('v') for p in self.choices]
-        self.choice.configure(values=[n + (' (on the car)' if n in there else '') for n in names])
-        if self.release and self.release[0] in self.choices:
-            self.choice.current(self.choices.index(self.release[0]))
-        if len(names) > 1:
-            self.choice.grid()
+        """The versions to choose from: (what to do, with what, the line in the list)."""
+        there = {v.split('+')[0] for v in self.car['versions'].values()} if self.car else set()
+        here = downloaded()
+        self.choices = [('use', p, p.name) for p in here]
+        if self.online is None:
+            self.choices.append(('list', None, 'Show all versions on GitHub ...'))
         else:
-            self.choice.grid_remove()
+            names = {p.name for p in here}
+            self.choices += [('get', r, r['tag_name']) for r in self.online if r['tag_name'] not in names]
+            self.choices.sort(key=lambda c: version_key(c[2]), reverse=True)
+        lines = []
+        for action, _, name in self.choices:
+            name = name if action == 'list' else name[1:]
+            notes = (['on the car'] if name in there else []) + (['not downloaded'] if action == 'get' else [])
+            lines.append(name + (' (%s)' % ', '.join(notes) if notes else ''))
+        self.choice.configure(values=lines, height=min(12, len(lines)))
+        now = [i for i, c in enumerate(self.choices) if self.release and c[1] == self.release[0]]
+        if now:
+            self.choice.current(now[0])
+        else:
+            self.choice.set('Choose a version')
 
     def pick_version(self):
-        folder = self.choices[self.choice.current()]
+        action, what, _ = self.choices[self.choice.current()]
         self.choice.selection_clear()
-        try:
-            self.release, self.picked, self.failed = (folder, use_release(folder)), True, None
-        except InstallError as exc:
-            use_release(self.release[0])        # back to the one before
-            self.refresh()
-            self.show_state('Version not usable', 'bad', '%s. Use "Get newest version".' % exc)
-            return
+        if action == 'list':
+            self.load_versions()
+        elif action == 'get':
+            self.message.configure(text='Getting %s from GitHub.' % what['tag_name'][1:])
+            self.work(0, lambda: get_release(what, self.log, self.progress), self.picked_version,
+                      ('Downloading', 'Downloaded', 'Download failed'))
+        else:
+            try:
+                self.picked_version((what, use_release(what)))
+            except InstallError as exc:
+                if self.release:
+                    use_release(self.release[0])        # back to the one before
+                self.refresh()
+                self.show_state('Version not usable', 'bad', '%s. Use "Get newest version".' % exc)
+
+    def picked_version(self, result):
+        self.release, self.picked, self.failed = result[:2], True, None
+        self.set_status(0, 'Ready: %s. Click to look for a newer one.' % self.release[1])
         self.set_status(2, 'Ready to install %s.' % self.release[1])
         self.refresh()
         self.show_next()
+
+    def load_versions(self):
+        def done(releases):
+            self.online = releases
+            self.message.configure(text='Choose one from the list at step 3. Older ones can have faults that are fixed '
+                                        'in the newest.')
+            self.root.after(150, self.open_list)
+        self.message.configure(text='Asking GitHub which versions there are.')
+        self.work(0, list_releases, done, ('Loading versions', 'Pick a version', 'No list of versions'))
+
+    def open_list(self):
+        if not self.busy:
+            self.choice.focus_set()
+            self.choice.event_generate('<Down>')
 
     def need(self, step, text):
         """An action that needs a step first: say so and point there."""
