@@ -364,6 +364,92 @@ def wait_until_good(connect, say, clock=time.monotonic, sleep=time.sleep, down_l
 
 
 # --------------------------------------------------------------------------------------------------------------------
+# the look: light controls on the left, the dark "screen" with the state and the details on the right
+UI = {
+    'panel': '#EEF1F3', 'field': '#FFFFFF', 'line': '#B9C4CB', 'ink': '#16232B', 'muted': '#51616B',
+    'accent': '#0B5C94', 'accent_hover': '#094B79', 'hover': '#DFE5E9', 'off': '#8A979F', 'danger': '#A3271C',
+    'screen': '#10232D', 'screen_text': '#C9D6DD', 'strong': '#FFFFFF', 'trough': '#274350', 'bar': '#5BB0E0',
+    'thumb': '#48636F', 'ok': '#7FD6A0', 'bad': '#FF9A8C',
+}
+
+
+def sharp_text():
+    """Windows: draw at the display's own resolution, not enlarged (blurry). Before the first window."""
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+
+
+def set_style(root, ttk):
+    """The ttk styles. Returns (px, fonts); px() scales a length to the display (Tk does that for fonts only)."""
+    from tkinter import font as tkfont
+    scale = max(1.0, root.winfo_fpixels('1i') / 96.0)
+
+    def px(n):
+        return int(round(n * scale))
+
+    base = tkfont.nametofont('TkDefaultFont')
+    size = 13 if sys.platform == 'darwin' else 10        # macOS counts 72 points to the inch, the others 96
+    family = base.actual('family')
+    fixed = next((f for f in ('Consolas', 'Menlo', 'DejaVu Sans Mono') if f in tkfont.families(root)),
+                 tkfont.nametofont('TkFixedFont').actual('family'))
+    base.configure(size=size)
+    fonts = {
+        'base': base,
+        'title': tkfont.Font(root, family=family, size=size + 5, weight='bold'),
+        'state': tkfont.Font(root, family=family, size=size + 8, weight='bold'),
+        'step': tkfont.Font(root, family=family, size=size + 1, weight='bold'),
+        'bold': tkfont.Font(root, family=family, size=size, weight='bold'),
+        'small': tkfont.Font(root, family=family, size=size - 1),
+        'log': tkfont.Font(root, family=fixed, size=size - 1),
+    }
+    c = UI
+    style = ttk.Style(root)
+    style.theme_use('clam')     # the one theme that takes colours on Windows, macOS and Linux
+    style.configure('.', background=c['panel'], foreground=c['ink'], font=base, focuscolor=c['accent'])
+    style.configure('Head.TLabel', font=fonts['title'])
+    style.configure('Step.TLabel', font=fonts['step'])
+    style.configure('Mute.TLabel', foreground=c['muted'], font=fonts['small'])
+    style.configure('TSeparator', background=c['line'])
+    style.configure('TEntry', fieldbackground=c['field'], bordercolor=c['line'], lightcolor=c['field'],
+                    darkcolor=c['field'], insertcolor=c['ink'], padding=(px(6), px(4)))
+    style.map('TEntry', bordercolor=[('focus', c['accent'])], lightcolor=[('focus', c['accent'])],
+              darkcolor=[('focus', c['accent'])])
+
+    def button(name, back, text, border, hover, pad, font, off):
+        style.configure(name, background=back, foreground=text, bordercolor=border, lightcolor=back, darkcolor=back,
+                        relief='raised', borderwidth=1, padding=pad, font=font, focuscolor=text)
+        fills = [('disabled', off), ('pressed', hover), ('active', hover)]
+        style.map(name, background=fills, lightcolor=fills, darkcolor=fills, relief=[],
+                  foreground=[('disabled', c['off'])],
+                  bordercolor=[('disabled', c['line'] if off == c['panel'] != border else off)])
+
+    pad, slim = (px(10), px(5)), (px(2), px(3))
+    button('TButton', c['field'], c['ink'], c['line'], c['hover'], pad, base, c['panel'])
+    button('Accent.TButton', c['accent'], '#FFFFFF', c['accent'], c['accent_hover'], pad, fonts['bold'], c['panel'])
+    button('Quiet.TButton', c['panel'], c['accent'], c['panel'], c['hover'], slim, base, c['panel'])
+    button('Danger.TButton', c['panel'], c['danger'], c['panel'], c['hover'], slim, base, c['panel'])
+    button('Screen.TButton', c['trough'], '#FFFFFF', c['trough'], '#35586A', pad, base, c['trough'])
+    for name in ('TRadiobutton', 'TCheckbutton'):
+        style.configure(name, indicatorsize=px(13), indicatormargin=(0, 0, px(8), 0), padding=(0, px(3)),
+                        indicatorbackground=c['field'], indicatorforeground='#FFFFFF',
+                        upperbordercolor=c['muted'], lowerbordercolor=c['muted'])
+        style.map(name, background=[('active', c['panel'])], indicatorbackground=[('selected', c['accent'])])
+    style.configure('TProgressbar', background=c['bar'], troughcolor=c['trough'], bordercolor=c['trough'],
+                    lightcolor=c['bar'], darkcolor=c['bar'], borderwidth=0, thickness=px(6))
+    style.layout('Screen.Vertical.TScrollbar', [('Vertical.Scrollbar.trough', {'sticky': 'ns', 'children': [
+        ('Vertical.Scrollbar.thumb', {'expand': '1', 'sticky': 'nswe'})]})])
+    style.configure('Screen.Vertical.TScrollbar', background=c['thumb'], troughcolor=c['screen'],
+                    bordercolor=c['screen'], lightcolor=c['thumb'], darkcolor=c['thumb'], gripcount=0, width=px(10))
+    fills = [('disabled', c['screen']), ('active', '#64818E')]      # nothing to scroll: no thumb
+    style.map('Screen.Vertical.TScrollbar', background=fills, lightcolor=fills, darkcolor=fills)
+    return px, fonts
+
+
+# --------------------------------------------------------------------------------------------------------------------
 # the window
 class App:
     STEPS = [('Download', 'Get newest version'), ('Connect', 'Find my car'),
@@ -371,88 +457,94 @@ class App:
 
     def __init__(self, hosts=None, ports=PORTS):
         import tkinter as tk
-        from tkinter import filedialog, messagebox, scrolledtext, ttk
+        from tkinter import filedialog, messagebox, ttk
         self.tk, self.ttk, self.box, self.files = tk, ttk, messagebox, filedialog
         self.hosts, self.ports = hosts, ports
         self.events = queue.Queue()
         self.busy = False
         self.release = self.address = self.car = self.login = None
+        sharp_text()
         self.root = root = tk.Tk()
         root.title(TITLE)
-        root.minsize(720, 600)
-        ACCENT, INK, MUTE, LINE, BG = '#1f6feb', '#1b1f24', '#57606a', '#d7dbe0', '#ffffff'
-        self.MUTE = MUTE
-        root.configure(background=BG)
-        style = ttk.Style(root)
-        try:
-            style.theme_use('clam')               # a flat, modern look that is the same on Windows, Mac and Linux
-        except tk.TclError:
-            pass
-        head_font = 'Segoe UI' if sys.platform == 'win32' else 'TkDefaultFont'
-        mono_font = 'Consolas' if sys.platform == 'win32' else 'TkFixedFont'
-        for name in ('.', 'TFrame', 'TLabel', 'TCheckbutton', 'TRadiobutton'):
-            style.configure(name, background=BG, foreground=INK)
-        style.configure('Head.TLabel', font=(head_font, 17, 'bold'), foreground=INK)
-        style.configure('Step.TLabel', font=(head_font, 11, 'bold'), foreground=ACCENT)
-        style.configure('Mute.TLabel', foreground=MUTE)
-        style.configure('TButton', padding=(10, 6))
-        style.configure('Accent.TButton', foreground='#ffffff', padding=(10, 7), borderwidth=0)
-        style.map('Accent.TButton',
-                  background=[('disabled', '#a6c0ef'), ('pressed', '#17509f'), ('active', '#2a7bf0'),
-                              ('!disabled', ACCENT)],
-                  foreground=[('disabled', '#eef2fb'), ('!disabled', '#ffffff')])
-        style.configure('TProgressbar', background=ACCENT, troughcolor='#eef0f3', borderwidth=0, thickness=8)
-        style.configure('TSeparator', background=LINE)
-        style.configure('TEntry', fieldbackground='#ffffff', padding=3)
-        self.mono = (mono_font, 9)
-        frame = ttk.Frame(root, padding=20)
-        frame.pack(fill='both', expand=True)
-        frame.columnconfigure(1, weight=1)
-        ttk.Label(frame, text='CarPlay and Android Auto for the BMW NBT', style='Head.TLabel').grid(
-            row=0, column=0, columnspan=2, sticky='w')
-        ttk.Button(frame, text='What do I need?', command=self.show_needs).grid(row=0, column=2, sticky='e')
-        ttk.Label(frame, style='Mute.TLabel',
-                  text='Unofficial helper. Installs the official nbt-aacp releases by valinet and contributors.').grid(
-            row=1, column=0, columnspan=3, sticky='w', pady=(2, 10))
-        ttk.Separator(frame, orient='horizontal').grid(row=1, column=0, columnspan=3, sticky='sew')
+        root.configure(background=UI['panel'])
+        self.px, self.fonts = px, fonts = set_style(root, ttk)
+        root.columnconfigure(1, weight=1)
+        root.rowconfigure(0, weight=1)
+
+        # --- left: the four steps, the other actions below them
+        side = ttk.Frame(root, padding=(px(20), px(14)))
+        side.grid(row=0, column=0, sticky='ns')
+        side.columnconfigure(0, weight=1, minsize=px(370))
+        ttk.Label(side, text='CarPlay and Android Auto', style='Head.TLabel').grid(row=0, column=0, sticky='w')
+        ttk.Label(side, style='Mute.TLabel', wraplength=px(370), justify='left',
+                  text='For the BMW NBT. Unofficial helper: installs the official nbt-aacp releases by valinet and '
+                       'contributors.').grid(row=1, column=0, sticky='w', pady=(px(2), px(8)))
         self.buttons, self.status = [], []
         commands = [self.do_download, self.do_connect, self.do_install, self.do_restart]
         for i, (name, action) in enumerate(self.STEPS):
-            row = 2 + i * 2
-            ttk.Label(frame, text='%d  %s' % (i + 1, name), style='Step.TLabel', width=12).grid(
-                row=row, column=0, sticky='nw', pady=(8, 0))
-            line = ttk.Label(frame, text='', wraplength=370, justify='left')
-            line.grid(row=row, column=1, sticky='w', padx=8, pady=(8, 0))
-            button = ttk.Button(frame, text=action, command=commands[i], width=22, style='Accent.TButton')
-            button.grid(row=row, column=2, sticky='ne', pady=(6, 0))
+            step = ttk.Frame(side)
+            step.grid(row=2 + i, column=0, sticky='ew', pady=(0, px(8)))
+            step.columnconfigure(1, weight=1)
+            ttk.Label(step, text='%d' % (i + 1), style='Step.TLabel', width=2).grid(row=0, column=0, sticky='w')
+            ttk.Label(step, text=name, style='Step.TLabel').grid(row=0, column=1, sticky='w')
+            button = ttk.Button(step, text=action, command=commands[i], width=19)
+            button.grid(row=0, column=2, sticky='e')
+            line = ttk.Label(step, style='Mute.TLabel', wraplength=px(340), justify='left')
+            line.grid(row=1, column=1, columnspan=2, sticky='w', pady=(px(2), 0))
             self.status.append(line)
             self.buttons.append(button)
-        login = ttk.Frame(frame)
-        login.grid(row=5, column=1, columnspan=2, sticky='w', padx=8, pady=(4, 0))
-        ttk.Label(login, text='Head unit password:').pack(side='left')
-        self.password = tk.StringVar()
-        entry = ttk.Entry(login, textvariable=self.password, show='*', width=22)
-        entry.pack(side='left', padx=6)
-        entry.bind('<Return>', lambda event: self.do_connect())
-        ttk.Label(login, text='(never saved)', foreground='#555555').pack(side='left')
-        self.bar = ttk.Progressbar(frame, maximum=1.0)
-        self.bar.grid(row=10, column=0, columnspan=3, sticky='ew', pady=(16, 10))
-        ttk.Separator(frame, orient='horizontal').grid(row=11, column=0, columnspan=3, sticky='ew')
-        ttk.Label(frame, text='More', style='Step.TLabel').grid(row=12, column=0, sticky='w', pady=(10, 2))
-        extra = ttk.Frame(frame)
-        extra.grid(row=13, column=0, columnspan=3, sticky='w', pady=(0, 2))
+            if i == 1:
+                login = ttk.Frame(step)
+                login.grid(row=2, column=1, columnspan=2, sticky='ew', pady=(px(5), 0))
+                login.columnconfigure(1, weight=1)
+                ttk.Label(login, text='Password (never saved)').grid(row=0, column=0, padx=(0, px(8)))
+                self.password = tk.StringVar()
+                entry = ttk.Entry(login, textvariable=self.password, show='\u2022', width=14, font=fonts['base'])
+                entry.grid(row=0, column=1, sticky='ew')
+                entry.bind('<Return>', lambda event: self.do_connect())
+        ttk.Separator(side, orient='horizontal').grid(row=6, column=0, sticky='ew', pady=(px(2), px(6)))
+        extra = ttk.Frame(side)
+        extra.grid(row=7, column=0, sticky='ew')
+        extra.columnconfigure((0, 1), weight=1, uniform='extra')
         self.extras = []
-        for text, command in [('Cluster and HUD...', self.do_options), ('Back to previous version', self.do_back),
-                              ('Save logs', self.do_logs), ('Uninstall', self.do_uninstall),
-                              ('Unlock SSH (first time)...', self.do_unlock)]:
-            button = ttk.Button(extra, text=text, command=command)
-            button.pack(side='left', padx=(0, 8))
+        for text, command, row, column in [
+                ('Cluster and HUD...', self.do_options, 0, 1), ('Back to previous version', self.do_back, 1, 0),
+                ('Save logs', self.do_logs, 1, 1), ('Uninstall', self.do_uninstall, 2, 0),
+                ('Unlock SSH (first time)...', self.do_unlock, 0, 0)]:
+            button = ttk.Button(extra, text=text, command=command,
+                                width=0,
+                                style='Danger.TButton' if text == 'Uninstall' else 'Quiet.TButton')
+            button.grid(row=row, column=column, sticky='w')
             self.extras.append(button)
-        ttk.Label(frame, text='Details', style='Mute.TLabel').grid(row=14, column=0, sticky='w', pady=(12, 2))
-        self.output = scrolledtext.ScrolledText(frame, height=8, state='disabled', font=self.mono,
-                                                background='#f6f8fa', relief='flat', borderwidth=8)
-        self.output.grid(row=15, column=0, columnspan=3, sticky='nsew')
-        frame.rowconfigure(15, weight=1)
+
+        # --- right: the state in large type, the details below it
+        screen = tk.Frame(root, background=UI['screen'], padx=px(26), pady=px(16))
+        screen.grid(row=0, column=1, sticky='nsew')
+        screen.columnconfigure(0, weight=1)
+        screen.rowconfigure(1, minsize=px(104))      # room for the long messages: the details stay in place
+        screen.rowconfigure(2, minsize=px(34))       # and when the bar comes and goes
+        screen.rowconfigure(3, weight=1)
+        self.state = tk.Label(screen, background=UI['screen'], font=fonts['state'], anchor='w')
+        self.state.grid(row=0, column=0, sticky='w')
+        ttk.Button(screen, text='What do I need?', command=self.show_needs, style='Screen.TButton').grid(
+            row=0, column=1, columnspan=2, sticky='e')
+        self.message = tk.Label(screen, background=UI['screen'], foreground=UI['screen_text'], anchor='nw',
+                                justify='left')
+        self.message.grid(row=1, column=0, columnspan=3, sticky='new', pady=(px(8), 0))
+        self.bar = ttk.Progressbar(screen, maximum=1.0)
+        self.bar.grid(row=2, column=0, columnspan=3, sticky='ew', pady=px(8))
+        self.bar.grid_remove()
+        self.output = tk.Text(screen, height=8, width=20, state='disabled', wrap='word', font=fonts['log'],
+                              relief='flat', borderwidth=0, highlightthickness=0, background=UI['screen'],
+                              foreground=UI['screen_text'], selectbackground=UI['accent'],
+                              selectforeground='#FFFFFF', spacing1=px(2))
+        self.output.grid(row=3, column=0, columnspan=2, sticky='nsew')
+        self.output.tag_configure('bad', foreground=UI['bad'])
+        scroll = ttk.Scrollbar(screen, style='Screen.Vertical.TScrollbar', command=self.output.yview)
+        scroll.grid(row=3, column=2, sticky='ns')
+        self.output.configure(yscrollcommand=scroll.set)
+        screen.bind('<Configure>', lambda event: self.message.configure(
+            wraplength=max(px(200), event.width - 2 * px(26))))
         self.set_status(0, 'Needs internet. You can do this at home.')
         self.set_status(1, 'ENET cable in, ignition on. Type the password, then click.')
         self.set_status(2, 'Do steps 1 and 2 first.')
@@ -464,7 +556,16 @@ class App:
                 self.set_status(0, 'Ready: %s. Click to look for a newer one.' % self.release[1])
             except InstallError as exc:
                 self.write(str(exc))
+        self.show_state('Ready', message='Four steps, from top to bottom. New here? Read "What do I need?" first.')
         self.refresh()
+        # never lower than the left side needs (with two lines at every step): its last buttons would be cut off
+        root.update_idletasks()
+        lines = sum(line.winfo_reqheight() for line in self.status)
+        least_h = side.winfo_reqheight() + 4 * (2 * fonts['small'].metrics('linespace') + px(2)) - lines
+        least_w = side.winfo_reqwidth() + px(380)
+        root.minsize(least_w, least_h)
+        root.geometry('%dx%d' % (max(least_w, min(px(980), root.winfo_screenwidth() - px(80))),
+                                 max(least_h, min(px(600), root.winfo_screenheight() - px(80)))))
         self.pump()
 
     # --- helpers; everything the worker thread says goes through the queue
@@ -475,16 +576,29 @@ class App:
         self.events.put(lambda: self.set_status(step, text))
 
     def progress(self, part):
-        self.events.put(lambda: self.bar.configure(value=part))
+        self.events.put(lambda: self.show_part(part))
+
+    def show_part(self, part):
+        self.bar.stop()
+        self.bar.configure(mode='determinate', value=part)
+
+    def show_state(self, text, colour='strong', message=None):
+        """The large line on the screen, and the text under it (None: as it is)."""
+        self.state.configure(text=text, foreground=UI[colour])
+        if message is not None:
+            self.message.configure(text=message)
 
     def write(self, text):
         self.output.configure(state='normal')
-        self.output.insert('end', text + '\n')
+        for line in text.split('\n'):
+            line = re.sub(r' +(\d+ bytes)$', r'  \1', line)      # the size column is for a terminal's width
+            self.output.insert('end', line + '\n', 'bad' if line.startswith('Error: ') else '')
         self.output.see('end')
         self.output.configure(state='disabled')
 
     def set_status(self, step, text):
-        self.status[step].configure(text=text)
+        self.message.configure(text=text)        # in full on the screen, two lines of it at the step
+        self.status[step].configure(text=text if len(text) <= 88 else text[:86].rsplit(' ', 1)[0] + ' ...')
 
     def refresh(self):
         def state(widget, on):
@@ -499,6 +613,20 @@ class App:
         state(self.extras[2], self.car)
         state(self.extras[3], installed)
         state(self.extras[4], True)              # unlock SSH: a one-time setup, available before connecting
+        following = self.next_step()
+        for i, button in enumerate(self.buttons):
+            button.configure(style='Accent.TButton' if i == following else 'TButton')
+
+    def next_step(self):
+        """The step whose button is filled (only the look; None: nothing left to do)."""
+        if not self.release:
+            return 0
+        if not self.car:
+            return 1
+        now = self.car['versions'].get(self.car['selected'])
+        if now != self.release[1]:
+            return 2
+        return 3 if self.car['running'] != self.car['selected'] else None
 
     def pump(self):
         while not self.events.empty():
@@ -510,11 +638,17 @@ class App:
         if self.busy:
             return
         self.busy = True
-        self.bar.configure(value=0)
+        self.bar.configure(mode='indeterminate', value=0)
+        self.bar.start(15)
+        self.bar.grid()
+        self.show_state('Working ...')
         self.refresh()
 
         def finish(result, error):
             self.busy = False
+            self.bar.stop()
+            self.bar.grid_remove()
+            self.show_state('Needs your attention' if error else 'Done', 'bad' if error else 'ok')
             if error:
                 self.set_status(step, error)
                 self.write('Error: ' + error)
@@ -585,10 +719,19 @@ class App:
     def show_needs(self):
         window = self.tk.Toplevel(self.root)
         window.title('What do I need?')
-        text = self.tk.Text(window, width=98, height=36, wrap='word', padx=14, pady=12, font=('Segoe UI', 10))
-        text.insert('1.0', NEEDS)
+        window.configure(background=UI['panel'])
+        px = self.px
+        text = self.tk.Text(window, width=92, height=30, wrap='word', padx=px(22), pady=px(16),
+                            font=self.fonts['base'], background=UI['panel'], foreground=UI['ink'], relief='flat',
+                            borderwidth=0, highlightthickness=0, spacing1=px(2))
+        text.tag_configure('head', font=self.fonts['step'])
+        for line in NEEDS.split('\n'):
+            text.insert('end', line + '\n', 'head' if line.isupper() or line.startswith('BEFORE YOU') else '')
         text.configure(state='disabled')
-        text.pack(fill='both', expand=True)
+        scroll = self.ttk.Scrollbar(window, command=text.yview)
+        scroll.pack(side='right', fill='y')
+        text.configure(yscrollcommand=scroll.set)
+        text.pack(side='left', fill='both', expand=True)
 
     def do_download(self):
         def done(result):
@@ -682,21 +825,25 @@ class App:
 
     # --- under the steps
     def do_options(self):
+        self.message.configure(text='Reading the settings ...')
         self.work(3, self.with_car(read_options), self.show_options)
 
     def show_options(self, result):
         known, on = result
+        self.show_state('Ready', message='')
         window = self.tk.Toplevel(self.root)
         window.title('Cluster and HUD')
         window.transient(self.root)
-        frame = self.ttk.Frame(window, padding=16)
+        px = self.px
+        window.configure(background=UI['panel'])
+        frame = self.ttk.Frame(window, padding=px(20))
         frame.pack()
         self.ttk.Label(frame, text='Which instrument cluster?', style='Step.TLabel').pack(anchor='w')
         cluster = self.tk.StringVar(value=next((n for n, _ in CLUSTERS if n and n in on), ''))
         for name, text in CLUSTERS:
             if not name or name in known:
                 self.ttk.Radiobutton(frame, text=text, value=name, variable=cluster).pack(anchor='w')
-        self.ttk.Label(frame, text='Head-up display', style='Step.TLabel').pack(anchor='w', pady=(12, 0))
+        self.ttk.Label(frame, text='Head-up display', style='Step.TLabel').pack(anchor='w', pady=(px(14), 0))
         ticks = {}
         for name, text in OPTIONS:
             if name in known:
@@ -704,9 +851,9 @@ class App:
                 self.ttk.Checkbutton(frame, text=text, variable=ticks[name]).pack(anchor='w')
         if not ticks:
             self.ttk.Label(frame, text='The installed version has no HUD options here.').pack(anchor='w')
-        self.ttk.Label(frame, foreground='#555555', wraplength=420, justify='left',
+        self.ttk.Label(frame, style='Mute.TLabel', wraplength=px(420), justify='left',
                        text='Only what the installed version supports is listed. Everything else is in iDrive under '
-                            'CarPlay / Android Auto > OPTION > Settings.').pack(anchor='w', pady=(12, 8))
+                            'CarPlay / Android Auto > OPTION > Settings.').pack(anchor='w', pady=(px(12), px(10)))
 
         def save():
             wanted = {name for name, tick in ticks.items() if tick.get()} | ({cluster.get()} - {''})
@@ -714,7 +861,7 @@ class App:
             self.work(3, self.with_car(lambda nbt: write_options(nbt, self.log, wanted)),
                       lambda changed: self.set_status(3, 'Saved. Restart iDrive to use it.' if changed
                                                       else 'Nothing changed.'))
-        self.ttk.Button(frame, text='Save', command=save).pack(anchor='e')
+        self.ttk.Button(frame, text='Save', command=save, style='Accent.TButton').pack(anchor='e')
 
     def do_back(self):
         slot = previous_slot(self.car)
@@ -741,27 +888,30 @@ class App:
     def do_unlock(self):
         """A one-time wizard: prepare the user's own HU Tool stick, restart over the cable, then make SSH permanent.
         The app never makes the unlock file; the user brings their own (see nbt_ssh_unlock)."""
-        tk, ttk = self.tk, self.ttk
+        tk, ttk, px = self.tk, self.ttk, self.px
         host = (self.hosts or [engine.DEFAULT_HOST])[0]
         pick = {'bin': None, 'stick': None, 'found': None}
         win = tk.Toplevel(self.root)
         win.title('Unlock SSH (first time)')
         win.transient(self.root)
-        frame = ttk.Frame(win, padding=16)
+        win.configure(background=UI['panel'])
+        frame = ttk.Frame(win, padding=px(20))
         frame.pack(fill='both', expand=True)
-        intro = tk.Text(frame, width=94, height=15, wrap='word', padx=12, pady=10, font=('Segoe UI', 10))
+        intro = tk.Text(frame, width=88, height=13, wrap='word', padx=0, pady=0, font=self.fonts['base'],
+                        background=UI['panel'], foreground=UI['ink'], relief='flat', borderwidth=0,
+                        highlightthickness=0, spacing1=px(2))
         intro.insert('1.0', unlock.STEPS)
         intro.configure(state='disabled')
         intro.pack(fill='x')
-        status = ttk.Label(frame, foreground='#555555', wraplength=660, justify='left',
+        status = ttk.Label(frame, font=self.fonts['bold'], wraplength=px(640), justify='left',
                            text='You bring your own UPDxxxxx.bin, made by HU Tool. This app does not make it.')
 
         def say(text):
             status.configure(text=text)
 
         row1 = ttk.Frame(frame)
-        row1.pack(fill='x', pady=(10, 0))
-        binlbl = ttk.Label(row1, text='no file chosen', foreground='#555555')
+        row1.pack(fill='x', pady=(px(10), 0))
+        binlbl = ttk.Label(row1, text='no file chosen', style='Mute.TLabel')
 
         def choose_bin():
             path = self.files.askopenfilename(title='Your UPDxxxxx.bin from HU Tool',
@@ -770,11 +920,11 @@ class App:
                 pick['bin'] = path
                 binlbl.configure(text=os.path.basename(path))
         ttk.Button(row1, text='1. Choose unlock file (.bin)', command=choose_bin).pack(side='left')
-        binlbl.pack(side='left', padx=8)
+        binlbl.pack(side='left', padx=px(8))
 
         row2 = ttk.Frame(frame)
-        row2.pack(fill='x', pady=(6, 0))
-        sticklbl = ttk.Label(row2, text='no stick chosen', foreground='#555555')
+        row2.pack(fill='x', pady=(px(6), 0))
+        sticklbl = ttk.Label(row2, text='no stick chosen', style='Mute.TLabel')
 
         def choose_stick():
             path = self.files.askdirectory(title='The USB stick (its drive)')
@@ -782,13 +932,13 @@ class App:
                 pick['stick'] = path
                 sticklbl.configure(text=path)
         ttk.Button(row2, text='2. Choose USB stick', command=choose_stick).pack(side='left')
-        sticklbl.pack(side='left', padx=8)
+        sticklbl.pack(side='left', padx=px(8))
 
         row3 = ttk.Frame(frame)
-        row3.pack(fill='x', pady=(6, 0))
+        row3.pack(fill='x', pady=(px(6), 0))
         ttk.Label(row3, text='Last 5 of VIN (optional):').pack(side='left')
         vin = tk.StringVar()
-        ttk.Entry(row3, textvariable=vin, width=10).pack(side='left', padx=6)
+        ttk.Entry(row3, textvariable=vin, width=10, font=self.fonts['base']).pack(side='left', padx=px(6))
 
         def prepare():
             if not pick['bin'] or not pick['stick']:
@@ -799,10 +949,10 @@ class App:
                             lambda written: say('Stick ready: %s. Put it in the car: Settings > Software update > '
                                                 'Update software (it ends with an error, that is normal). Then step 4.'
                                                 % os.path.basename(str(written))), say)
-        ttk.Button(row3, text='3. Prepare stick', command=prepare).pack(side='left', padx=(12, 0))
+        ttk.Button(row3, text='3. Prepare stick', command=prepare).pack(side='left', padx=(px(12), 0))
 
         row4 = ttk.Frame(frame)
-        row4.pack(fill='x', pady=(10, 0))
+        row4.pack(fill='x', pady=(px(10), 0))
 
         def restart():
             say('Restarting the head unit over the cable. Leave the stick in.')
@@ -815,12 +965,12 @@ class App:
                 pick['found'] = found
                 say('SSH is open on %s port %d. Type the head unit password, then step 6.' % found)
             self.background(lambda: find_car(self.log, self.hosts, self.ports), ok, say)
-        ttk.Button(row4, text='5. Find SSH', command=find).pack(side='left', padx=(8, 0))
+        ttk.Button(row4, text='5. Find SSH', command=find).pack(side='left', padx=(px(8), 0))
 
         row5 = ttk.Frame(frame)
-        row5.pack(fill='x', pady=(10, 0))
+        row5.pack(fill='x', pady=(px(10), 0))
         ttk.Label(row5, text='Head unit password:').pack(side='left')
-        ttk.Entry(row5, textvariable=self.password, show='*', width=22).pack(side='left', padx=6)
+        ttk.Entry(row5, textvariable=self.password, show='\u2022', width=22, font=self.fonts['base']).pack(side='left', padx=px(6))
 
         def permanent():
             password = self.password.get()
@@ -837,10 +987,10 @@ class App:
                     nbt.close()
             self.background(job, lambda _: say('SSH is permanent. Take the stick out, close this window, and use '
                                                '"Find my car". From now on it is just plug in and click.'), say)
-        ttk.Button(row5, text='6. Make SSH permanent', command=permanent).pack(side='left', padx=(12, 0))
+        ttk.Button(row5, text='6. Make SSH permanent', command=permanent).pack(side='left', padx=(px(12), 0))
 
-        status.pack(anchor='w', pady=(12, 0))
-        ttk.Button(frame, text='Close', command=win.destroy).pack(anchor='e', pady=(10, 0))
+        status.pack(anchor='w', pady=(px(14), 0))
+        ttk.Button(frame, text='Close', command=win.destroy).pack(anchor='e', pady=(px(10), 0))
 
 
 def main():
