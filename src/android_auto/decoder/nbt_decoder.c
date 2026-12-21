@@ -79,6 +79,7 @@
 #include "nbt_hwdec.h"
 #include "nbt_panel_font.h"
 #include "nbt_boot_picture.h"
+#include "nbt_picture_stale.h"
 
 #define RT_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT"
 #define HIDDEN_FILE "/fs/ram3/nbt-aa-hidden"
@@ -196,8 +197,9 @@ static clockid_t g_wait_clock = CLOCK_MONOTONIC;   /* the clock that wait really
 static struct {
     volatile int shown;   /* -1 not set yet */
     long long refresh_at, hide_from, last_picture, state_read, stopped_since;
+    long long away_at;   /* the last moment our page was not on the screen (nbt_picture_stale.h) */
     int running, stale_said;
-} g_win = {-1, 0, 0, 0, 0, 0, 1, 0};
+} g_win = {-1, 0, 0, 0, 0, 0, 0, 1, 0};
 
 /* the window and the subpicture are changed by the main thread (window_policy, a new or reconfigured stream, the end
  * of a session) and by the notice thread (notice_apply): one at a time. Taken before g_box.lock, never after it.
@@ -2484,9 +2486,11 @@ static void window_policy_locked(void)
     const long long now = now_ms();
     const int camera = camera_coming(now);   /* 2: reverse just engaged, 1: parking assistant on */
     /* a picture of this session first: the stream still holds the previous session's last one */
-    int show = g_win.last_picture && access(HIDDEN_FILE, F_OK) != 0 && session_running(now) && !debug_interaction(now) &&
-               camera != 2;
-    if (show && g_opt.stale_ms && now - g_win.last_picture >= g_opt.stale_ms) {
+    const int page = access(HIDDEN_FILE, F_OK) != 0;
+    int show = g_win.last_picture && page && session_running(now) && !debug_interaction(now) && camera != 2;
+    if (!page)
+        g_win.away_at = now;
+    if (show && picture_stale(now, g_win.last_picture, g_win.away_at, g_opt.stale_ms)) {
         if (!g_win.stale_said)
             say("window: no picture for %ld ms, hidden", g_opt.stale_ms);
         g_win.stale_said = 1;

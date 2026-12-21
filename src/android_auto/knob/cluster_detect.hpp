@@ -8,9 +8,10 @@
 //     request (discussion 38: request at 198.97 s, "op=F 05" at 202.27 s), and every 6WA was detected as 6WB with
 //     "C04(17)=-1" while nbt_cluster waited only 2 s. So it now waits up to kWaitMs for both answers; a 6WB answers
 //     both sooner and is not held up.
-//   - An F10 (2013, NBT Build 103, 6WA + HUD; discussion 38, fskop123-lab) answers C04 with op 9 instead of op F, and was
-//     detected as 6WB with "C04(17)=-1, its op 9" even with the 6 s wait: op 9 was not counted as an answer. Op 9 is the
-//     error answer to a StartResultAck in the MOST op list, like F here, so it counts as the 6WA's error too (c04Answer).
+//   - fskop123-lab's F10 2013 6WA + HUD (discussion 38, .38) answered C04 with op 9 (ErrorAck) instead, ignored until
+//     then ("C04(17)=-1, its op 9"): 6WB. The request goes out as StartResultAck (opType 6), whose answers are ResultAck
+//     (D) or ErrorAck (9); op F is Error. Both errors now count as "no area 0x17" = 6WA (c04Answer); ProcessingAck (A)
+//     and anything else are no answer yet.
 // No C04 answer at all still means 6WB (as before). $P/cluster-6wa or $P/cluster-6wb (nbt-aa-boot.sh) skip the
 // question.
 #pragma once
@@ -34,11 +35,10 @@ inline bool listsC01(const uint8_t* d, size_t len) {
     return false;
 }
 
-// the cluster's C04 answer by its op: 1 ResultAck (D, a 6WB), 0 an error (F, or 9 on the F10 above: a 6WA), -1 not an
-// answer that decides (keep waiting)
-inline int c04Answer(int op) { return op == 0xD ? 1 : (op == 0xF || op == 0x9) ? 0 : -1; }
+// a C04 answer's op as c04 below: 1 ResultAck (D), 0 an error (9 ErrorAck, F Error), -1 not an answer (A ProcessingAck, ...)
+inline int c04Answer(int op) { return op == 0xD ? 1 : (op == 0x9 || op == 0xF) ? 0 : -1; }
 
-// c04: -1 no answer, 0 ErrorAck, 1 ResultAck
+// c04: -1 no answer, 0 an error (ErrorAck / Error), 1 ResultAck
 inline bool is6wa(bool fktDone, bool hasC01, int c04) { return (fktDone && !hasC01) || c04 == 0; }
 
 // keep waiting: an answer still missing and time left

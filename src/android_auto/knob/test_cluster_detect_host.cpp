@@ -2,7 +2,8 @@
 //   - the four 6WA answers seen in cars (valinet/nbt-aacp discussion 38, JayJay3071/nbt-android-auto #104) list C01,
 //     and their C04 ErrorAck came 3.3 s after the request: they must come out 6WA (they all came out 6WB before);
 //   - a 6WB (C01 listed, C04 ResultAck) stays 6WB and is not held up;
-//   - a 6WA without C01 (4355f6b's C03..C0A) is still 6WA; no answers at all is 6WB after a bounded wait.
+//   - a 6WA without C01 (4355f6b's C03..C0A) is still 6WA; no answers at all is 6WB after a bounded wait;
+//   - an ErrorAck (op 9, discussion 38's F10) counts like the Error (op F); ProcessingAck is no answer.
 //   g++ -Wall -Wextra -Isrc/android_auto/knob src/android_auto/knob/test_cluster_detect_host.cpp -o /tmp/tcd && /tmp/tcd
 #include "cluster_detect.hpp"
 #include <stdio.h>
@@ -113,15 +114,18 @@ int main() {
         check("FktIDs with C01 and no C04 -> 6WB", !onlyFkt.is6wa);
         check("FktIDs with C01 and no C04: bounded", onlyFkt.waited == cdetect::kWaitMs);
     }
-    // the C04 answer by its op: D 6WB, F 6WA, 9 6WA (the F10 that answered op 9 and came out 6WB), others keep waiting
+    // the C04 answer's op (discussion 38: an F10 6WA + HUD answered op 9, ErrorAck, and came out 6WB)
     {
-        check("op D -> ResultAck (6WB)", cdetect::c04Answer(0xD) == 1);
-        check("op F -> error (6WA)", cdetect::c04Answer(0xF) == 0);
-        check("op 9 -> error (6WA), the F10 in discussion 38", cdetect::c04Answer(0x9) == 0);
-        check("op C (status) does not decide", cdetect::c04Answer(0xC) == -1);
-        check("op A (processing) does not decide", cdetect::c04Answer(0xA) == -1);
-        const std::vector<uint8_t> f = bytes(real6wa[1]);   // that F10's FktIDs answer (the same 41 bytes)
-        check("F10 with its op 9 answer -> 6WA", run(f, 100, cdetect::c04Answer(0x9), 300).is6wa);
+        check("op D (ResultAck) -> 1", cdetect::c04Answer(0xD) == 1);
+        check("op F (Error) -> 0", cdetect::c04Answer(0xF) == 0);
+        check("op 9 (ErrorAck) -> 0", cdetect::c04Answer(0x9) == 0);
+        check("op A (ProcessingAck) -> no answer yet", cdetect::c04Answer(0xA) == -1);
+        check("op C (Result) / 6 (the request's own) -> no answer", cdetect::c04Answer(0xC) == -1 && cdetect::c04Answer(6) == -1);
+        const std::vector<uint8_t> f = bytes(real6wa[1]);   // an F10 6WA's FktIDs (lists C01)
+        const Result r = run(f, 100, cdetect::c04Answer(0x9), 300);
+        check("F10 6WA answering op 9 -> 6WA", r.is6wa);
+        check("F10 6WA answering op 9: not held up", r.waited <= 400);
+        check("the same with op 9 not taken as an answer (before): 6WB", !run(f, 100, -1, -1).is6wa);
     }
     // short or empty answers do not read past the end
     {

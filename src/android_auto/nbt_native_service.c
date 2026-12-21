@@ -863,10 +863,17 @@ int main(int argc, char** argv)
     signal(SIGTERM, stopped);
     signal(SIGINT, stopped);
     signal(SIGPIPE, SIG_IGN);
-    /* one instance only */
+    /* one instance only. The lock holds our pid: it is removed only at the end below, so a native_service that is killed
+     * or crashes leaves it, and boot.sh tells such a lock from a running service by the pid (2026-12-13) */
     lock = open("service.lock", O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (lock < 0)
         return 2;
+    {
+        char pid[16];
+        const int n = snprintf(pid, sizeof(pid), "%d\n", (int)getpid());
+        if (n > 0 && write(lock, pid, (size_t)n) < 0) {
+        }
+    }
     close(lock);
     /* annexb.fifo stays while a kept nbt_decoder waits on it */
     if ((mkfifo("annexb.fifo", 0600) && errno != EEXIST) || (mkfifo("raw.fifo", 0600) && errno != EEXIST))

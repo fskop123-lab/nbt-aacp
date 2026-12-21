@@ -770,7 +770,8 @@ bool onPdc(void*,const bmw::BasicString<unsigned short>& v){
 // sends MENU (/fs/ram3/nbt-aa-hmi-key 01: iDrive's home screen), the show request follows 900 ms later; at most every
 // 3 s. An iDrive key (the driver chose iDrive) ends it until the driver comes back to CarPlay / Android Auto (menu entry,
 // long BACK: then it holds again, also for a call that began in iDrive); our own MENU does not count (nbt_knob).
-// communication.currentCallInfo (CDS) is only logged (/fs/ram3/nbt-aa-callinfo): it did not change during a call.
+// communication.currentCallInfo (CDS) did not change during a call: only that it changed is logged, never the caller's
+// name and number it holds (testers post the plugin log; discussion 60).
 const char* const kCall="/fs/ram3/nbt-aa-call";
 // how long our page must have been off screen before the MENU (car 2026-12-01: after 1 s the first MENU came while
 // iDrive was still bringing its call screen up, ~0.8 s after the call connection; iDrive put the call screen back over
@@ -826,8 +827,8 @@ bool telModeOff() {   // /fs/ram3/nbt-cp-bt-mode "off" (boot.sh): the CarPlay-on
 }
 long long g_callStartMs=0,g_callEndMs=0,g_callShowMs=-100000,g_driverLeftMs=-100000,g_callShowAtMs=0,g_lostSinceMs=0;
 bool g_callUp=false,g_callOverAa=false;
-bool onCallInfo(void*,const bmw::BasicString<unsigned short>& v){
-    cdsLog("communication.currentCallInfo","/fs/ram3/nbt-aa-callinfo",v);
+bool onCallInfo(void*,const bmw::BasicString<unsigned short>&){
+    plog("CDS communication.currentCallInfo changed",0);
     return true;
 }
 // Trip computer box (user 2026-11-23: a box over Android Auto instead of iDrive's split screen; nbt_decoder draws it).
