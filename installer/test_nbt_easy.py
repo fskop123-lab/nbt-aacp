@@ -156,8 +156,11 @@ class FakeCar(paramiko.ServerInterface):
         self.sent.append(command)
         if is_reset(command):                 # before reading stdin: ssh_reset() leaves it open
             time.sleep(0.2)                   # paramiko confirms the command only after check_channel_exec_request returns
-            channel.send_exit_status(0)
-            channel.close()
+            try:
+                channel.send_exit_status(0)
+                channel.close()
+            except (paramiko.SSHException, EOFError, OSError):
+                pass                          # the installer hangs up at the exit status: restart all the same
             threading.Thread(target=self.restart, daemon=True).start()
             return
         stdin = bytearray()

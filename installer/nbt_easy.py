@@ -63,7 +63,8 @@ NEEDS = """BEFORE YOU START (once per car)
 
 3.  SSH unlocked on the head unit.
     Usual ways: FeatureInstaller, HU Tool, or the free serial-port method in the project's docs.
-    This app cannot unlock it. It tells you in step 2 if it is still locked.
+    Or use "Unlock SSH (first time)" in this app: you need a USB stick and an unlock file you make
+    yourself with HU Tool. Step 2 tells you if it is still locked.
 
 EVERY TIME
 
@@ -75,8 +76,8 @@ EVERY TIME
 
 NOT NEEDED
 
--   A USB stick. The files go over the ENET cable.
-    (A stick is only the emergency off switch: FAT32, with a file named disable_aacp.txt on it.
+-   A USB stick for the install. The files go over the ENET cable.
+    (Besides unlocking SSH, a stick is only the emergency off switch: FAT32, with a file named disable_aacp.txt on it.
     Plug it in and restart iDrive, and nothing of this project is loaded.)
 
 This is experimental software that changes your head unit. You use it at your own risk."""
@@ -743,6 +744,8 @@ class App:
         self.work(0, lambda: get_latest(self.log, self.progress), done)
 
     def do_connect(self):
+        if self.busy:           # Enter in the password box while a job runs: it still needs the login
+            return
         password = self.password.get()
         self.car = self.login = None
 
