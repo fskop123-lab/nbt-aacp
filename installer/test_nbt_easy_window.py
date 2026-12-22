@@ -5,6 +5,7 @@ Opens the real window against the pretend cars of the other two tests and presse
 Nothing leaves this computer: GitHub, the car's gateway and the file dialogs are stand-ins.
 """
 import functools
+import gc
 import os
 import sys
 import tempfile
@@ -322,6 +323,9 @@ def test_questions():
 
 
 if __name__ == '__main__':
+    # The closed windows stay in memory. Else Python may clear one away in a thread of the next, which then waits a second
+    # for each of its pictures. The app has one window and Tk's own loop, so no such wait.
+    gc.disable()
     tests = {f.__name__[5:]: f for f in (test_order, test_any_order, test_damaged, test_newer_installer, test_unlock,
                                          test_unlock_closed_early, test_questions)}
     for name in sys.argv[1:] or tests:
