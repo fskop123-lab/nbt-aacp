@@ -1376,7 +1376,7 @@ class App:
         dark_title(win)
         frame = ttk.Frame(win, padding=px(20))
         frame.pack(fill='both', expand=True)
-        intro = tk.Text(frame, width=88, height=13, wrap='word', padx=0, pady=0, font=self.fonts['base'],
+        intro = tk.Text(frame, width=88, height=16, wrap='word', padx=0, pady=0, font=self.fonts['base'],
                         background=UI['side'], foreground=UI['text'], relief='flat', borderwidth=0,
                         highlightthickness=0, spacing1=px(2))
         intro.insert('1.0', unlock.STEPS)
@@ -1450,6 +1450,7 @@ class App:
         row5.pack(fill='x', pady=(px(10), 0))
         ttk.Label(row5, text='Head unit password:').pack(side='left')
         ttk.Entry(row5, textvariable=self.password, show='\u2022', width=22, font=self.fonts['base']).pack(side='left', padx=px(6))
+        ttk.Label(row5, text='default is often  ts&SK412', style='Mute.TLabel').pack(side='left', padx=px(8))
 
         def permanent():
             password = self.password.get()
@@ -1469,6 +1470,13 @@ class App:
         ttk.Button(row5, text='6. Make SSH permanent', command=permanent).pack(side='left', padx=(px(12), 0))
 
         status.pack(anchor='w', pady=(px(14), 0))
+
+        def _already(port):             # if SSH already answers, this whole wizard is unnecessary - say so up front
+            if port:
+                say('Good news: this car already answers SSH on port %d - you do NOT need to unlock it. '
+                    'Close this window and use "Find my car", then Install.' % port)
+        self.background(lambda: unlock.ssh_port(host), _already, lambda _: None)
+
         ttk.Button(frame, text='Close', command=win.destroy).pack(anchor='e', pady=(px(10), 0))
 
 

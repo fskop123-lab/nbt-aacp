@@ -109,18 +109,27 @@ artifacts — no QNX toolchain or secrets needed, so it runs on a fork. To build
 
 ### Unlock SSH (first time, one button)
 
-A stock NBT answers no SSH login, and **this app cannot pick that lock**. The **Unlock SSH (first time)** button walks
-through the documented no-open-unit method (as deathwalker80/nbt-companion-classic and others do it):
+A stock NBT answers no SSH login, and **this app cannot pick that lock**. Some units are already unlocked — the wizard
+checks first and tells you if you can skip it. Otherwise the **Unlock SSH (first time)** button walks through the
+documented no-open-unit USB method (as deathwalker80/nbt-companion-classic and others do it):
 
-1. You make the unlock file with **HU Tool** (`Patching > NBT-SSH > Generate`) — a small `UPDxxxxx.bin`. **This app does
-   not make or contain that file; you bring your own.** It is a closed third-party artifact, not ours to ship.
+1. You get the unlock file: a small `UPDxxxxx.bin`. Make it **free** with **HU Tool** (`Patching > NBT-SSH > Generate`),
+   or bring one you trust. **This app does not make or contain that file; you bring your own.** A wrong or broken `.bin`
+   is the main brick risk, so the app sanity-checks it (size, and that it is a binary unlock file, not a photo, an
+   archive or a renamed `.bin.txt`) before it ever reaches the car — but it cannot prove a file is the *right* one.
 2. The app copies it onto an empty FAT32 stick, named `UPD` + 5 digits, and reads it back.
 3. In the car: stick in, `Settings > Software update > Update software`. It ends with an error — that is expected.
-4. The app restarts the head unit over the ENET cable (this works with no SSH yet). ~2 minutes later SSH answers on
-   port 31.
+4. The app restarts the head unit over the ENET cable (this works with no SSH yet). A few minutes later SSH answers on
+   port 31. If it does not, leave the stick in with ignition on, wait 30–40 min undisturbed, then **Find SSH** again.
 5. The app runs the head unit's own `sysetshell` to set and store `SYS_DEBUG=0x01` (the same key the serial method sets,
    see [../docs/SSH-ACCESS-SERIAL.md](../docs/SSH-ACCESS-SERIAL.md)), so SSH stays open (then on port 22) after the stick
    comes out. Step 5 only keeps open an SSH that step 4 opened; it unlocks nothing by itself.
 
 Afterwards BMW diagnostics (ISTA) logs a harmless "accessed without authorisation" fault; it is reversible. The
 command-line form is `python nbt_ssh_unlock.py steps` (and `stick`, `find`, `permanent`, `revert`).
+
+**Other ways to get that first shell** (not built into this app): a free unlock over the **OBD/ENET** cable exists but is
+experimental and unofficial — valinet is adding supported OBD unlock upstream, so it is better to wait for that than to
+ship an unverified exploit; the **serial port** method is free but means opening the unit
+([../docs/SSH-ACCESS-SERIAL.md](../docs/SSH-ACCESS-SERIAL.md)); **FeatureInstaller** works but is **paid** (a feature
+code, not an FSC). The default NBT root password is often `ts&SK412`.

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Help unlock SSH on a stock original NBT, so the installer can reach it (unofficial, for a fork of valinet/nbt-aacp).
 
-A stock NBT answers no SSH login. It has to be opened once. The way this does it, documented on Bimmerfest and used by
-deathwalker80/nbt-companion-classic and others, needs no opening of the head unit:
+A stock NBT answers no SSH login. It has to be opened once. There are several ways to get that first shell: free over
+the OBD/ENET cable but experimental and unofficial (valinet is adding supported OBD unlock upstream); the free serial
+port if you open the unit (docs/SSH-ACCESS-SERIAL.md); or paid FeatureInstaller. The way this app supports, documented
+on Bimmerfest and used by deathwalker80/nbt-companion-classic and others, is the USB file method - no opening the unit:
 
     1 You make the unlock file with HU Tool (Patching -> NBT-SSH -> Generate): a small `UPDxxxxx.bin`.
     2 prepare_stick() copies THAT file onto an empty FAT32 stick, named UPD + 5 digits, and reads it back.
@@ -11,9 +13,11 @@ deathwalker80/nbt-companion-classic and others, needs no opening of the head uni
     5 make_permanent() runs the head unit's own `sysetshell` to set SYS_DEBUG=0x01 and store it, so SSH stays open
       (then on port 22) after the stick comes out. This is the same key the serial method sets (docs/SSH-ACCESS-SERIAL.md).
 
-WHAT THIS DOES NOT DO: it does NOT make or contain the `UPDxxxxx.bin` unlock file. That file is made by HU Tool, a
-closed third-party program. You bring your own. Step 5 only keeps open an SSH that step 4 already opened; it unlocks
-nothing by itself, and it is the head unit's own command on your own car.
+WHAT THIS DOES NOT DO: it does NOT make or contain the `UPDxxxxx.bin` unlock file. You bring your own - make it free
+with HU Tool (a closed third-party program) or bring one you trust. prepare_stick() sanity-checks the file before it
+writes it, but it cannot prove a file is the RIGHT one: a wrong or broken .bin is the main brick risk. Step 5 only
+keeps open an SSH that step 4 already opened; it unlocks nothing by itself, and it is the head unit's own command on
+your own car.
 
 This changes the head unit's configuration and can, like everything here, go wrong. You do it at your own risk. After
 it, BMW diagnostics (ISTA) logs an "accessed without authorisation" fault; it is harmless and reversible (revert()).
@@ -36,6 +40,14 @@ UNLOCK_PORT = 31                       # SSH after the USB unlock, before it is 
 NORMAL_PORT = 22                       # SSH once SYS_DEBUG is stored and the stick is out
 SYS_KEY = 'SYS_DEBUG'
 MAX_BIN = 2 * 1024 * 1024              # a real UPDxxxxx.bin is a few hundred KB; anything huge is wrong
+MIN_BIN = 1024                         # a real one is hundreds of KB; a handful of bytes is a stub, not an unlock file
+
+# Signatures of common WRONG files people pick by mistake. A real unlock .bin is a tar archive, none of these.
+_WRONG_MAGIC = (
+    (b'\x89PNG', 'a PNG image'), (b'\xff\xd8\xff', 'a JPEG photo'), (b'GIF8', 'a GIF image'),
+    (b'%PDF', 'a PDF'), (b'PK\x03\x04', 'a ZIP archive'), (b'Rar!', 'a RAR archive'),
+    (b'7z\xbc\xaf\x27', 'a 7-Zip archive'), (b'MZ', 'a Windows .exe'), (b'\x7fELF', 'a Linux program'),
+)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -46,9 +58,29 @@ def stick_name(digits=None):
     return 'UPD%05d.bin' % int(text)
 
 
+def _is_texty(chunk):
+    """True if every byte is printable text or ordinary whitespace (so the file is text, not a binary blob)."""
+    allowed = set(range(32, 127)) | {9, 10, 13}
+    return bool(chunk) and all(b in allowed for b in chunk)
+
+
+def _looks_wrong(data):
+    """A short reason the bytes are clearly NOT an NBT unlock file, or None. Catches an obviously wrong pick - a photo,
+    an archive, a text file - BEFORE it goes near the car. It cannot prove a file IS the right one."""
+    for magic, what in _WRONG_MAGIC:
+        if data.startswith(magic):
+            return 'That file is %s, not an NBT unlock file.' % what
+    head = data[:65536]
+    if b'\x00' not in head and _is_texty(head):
+        return ('That file looks like plain text, not a binary unlock file. If you downloaded "UPDxxxxx.bin.txt", '
+                'it may still be text or base64 - use the real binary .bin.')
+    return None
+
+
 def prepare_stick(source_bin, stick_dir, digits=None):
-    """Copy the user's own HU Tool unlock file onto the stick, named right, and read it back. Nothing on the stick is
-    formatted or deleted. Returns the path written. Raises InstallError on anything off."""
+    """Copy the user's own unlock file onto the stick, named right, and read it back. Nothing on the stick is formatted
+    or deleted. Sanity-checks the file first (an obviously wrong pick is refused before it ever reaches the car, but
+    this cannot prove a file is the RIGHT one). Returns the path written. Raises InstallError on anything off."""
     source = Path(source_bin)
     if not source.is_file():
         raise InstallError('That unlock file does not exist: %s' % source)
@@ -59,6 +91,12 @@ def prepare_stick(source_bin, stick_dir, digits=None):
         raise InstallError('The unlock file is empty.')
     if len(data) > MAX_BIN:
         raise InstallError('That file is far too big to be an NBT unlock file (%d bytes). Stopped.' % len(data))
+    if len(data) < MIN_BIN:
+        raise InstallError('That file is only %d bytes - far too small to be a real NBT unlock file. Stopped.'
+                           % len(data))
+    wrong = _looks_wrong(data)
+    if wrong:
+        raise InstallError(wrong + ' Nothing was written to the stick.')
     target = Path(stick_dir)
     if not target.is_dir():
         raise InstallError('That is not a folder (is the USB stick plugged in?): %s' % target)
@@ -142,17 +180,22 @@ def revert(nbt, log=print):
 
 
 # --------------------------------------------------------------------------------------------------------------------
-STEPS = """Unlock SSH on a stock NBT (once per car). This app does NOT make the unlock file; you bring your own.
+STEPS = """Unlock SSH on a stock NBT - once per car. Some cars are already open; this app checks first.
+This app does NOT make or contain the unlock file - you bring your own (see step 1).
 
-  1. Make the unlock file with HU Tool:  Patching > NBT-SSH > Generate  ->  a small UPDxxxxx.bin.
-  2. This app copies it onto an empty FAT32 USB stick, named right, and reads it back.
+  1. Get your unlock file: a small UPDxxxxx.bin. Make it free with HU Tool (Patching > NBT-SSH > Generate),
+     or bring one you trust. A wrong or broken file is the one thing that can brick the unit - this app
+     checks the file is plausible, but cannot prove it is the right one for your car.
+  2. This app copies it onto an empty FAT32 USB stick, named right, and checks it before you use it.
   3. In the car, ignition on: stick in, iDrive > Settings > Software update > Update software.
-     It ends with an error. That is normal.
-  4. Restart the head unit with the stick still in (this app can do it, or hold the power button ~30 s).
-     About two minutes later SSH answers on port 31.
-  5. This app then sets SYS_DEBUG and stores it, so SSH stays open. Take the stick out.
+     It ends with an error on screen. That error is EXPECTED - it does not mean it failed.
+  4. Restart the head unit (this app does it over the cable). A few minutes later SSH answers on port 31.
+     If not, leave the stick in with ignition on, wait 30-40 min undisturbed, then "Find SSH" again.
+  5. This app stores SYS_DEBUG=1 so SSH stays open for good (port 22). Take the stick out.
 
-Then run the normal installer. After this, BMW diagnostics logs a harmless 'unauthorised access' fault."""
+Then run the normal installer. After this, BMW diagnostics logs a harmless 'unauthorised access' note.
+Free alternatives, not built in: an OBD/ENET unlock exists but is experimental (better to wait for
+valinet's official support); the serial port is free but opens the unit; FeatureInstaller is paid."""
 
 
 def main(argv=None):

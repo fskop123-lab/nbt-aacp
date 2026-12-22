@@ -58,7 +58,7 @@ class UnlockCar(FakeCar):
 def test_stick():
     work = Path(tempfile.mkdtemp(prefix='ssh-stick-'))
     good = work / 'UPD00042.bin'
-    good.write_bytes(b'\x00NBTSSH' * 100)
+    good.write_bytes(b'\x00NBTSSH\xff' * 1000)            # binary (has NUL and high bytes), well over MIN_BIN
     stick = work / 'stick'
     stick.mkdir()
     written = unlock.prepare_stick(good, stick, digits='WBA12345')     # last 5 digits -> 12345
@@ -78,6 +78,16 @@ def test_stick():
     (work / 'huge.bin').write_bytes(b'0' * (unlock.MAX_BIN + 1))
     check(fails_u(lambda: unlock.prepare_stick(work / 'huge.bin', stick), 'too big'),
           'stick: an absurdly large file is refused')
+    (work / 'tiny.bin').write_bytes(b'\x00\x01\x02\x03')
+    check(fails_u(lambda: unlock.prepare_stick(work / 'tiny.bin', stick), 'small'),
+          'stick: a too-small stub file is refused')
+    (work / 'photo.bin').write_bytes(b'\x89PNG\r\n\x1a\n' + b'\x00' * 2000)
+    check(fails_u(lambda: unlock.prepare_stick(work / 'photo.bin', stick), 'image'),
+          'stick: an image renamed to .bin is caught before the car')
+    (work / 'astext.bin').write_bytes(b'this is just text, not a real unlock file, no null bytes here ' * 40)
+    check(fails_u(lambda: unlock.prepare_stick(work / 'astext.bin', stick), 'text'),
+          'stick: a text file (e.g. a .bin.txt) is caught')
+    check(len(list(stick.iterdir())) == 1, 'stick: a refused file writes nothing to the stick')
     check(fails_u(lambda: unlock.prepare_stick(good, work / 'no-stick'), 'not a folder'),
           'stick: a missing stick folder is explained')
 
