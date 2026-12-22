@@ -52,37 +52,24 @@ OPTIONS = [
 ]
 CLUSTERS = [('', 'Detect by itself (normal)'), ('cluster-6wa', 'Always 6WA'), ('cluster-6wb', 'Always 6WB')]
 
-NEEDS = """BEFORE YOU START (once per car)
-
-1.  An original NBT, 2013-2016 F-series.
-    Not CIC, not NBT Evo. Check: Menu > Navigation > press OPTION > Navigation system version.
-    The map name must contain the word NEXT.
-
-2.  REMOTE_HMI and TERMINAL_UI active in the HU_NBT coding.
-    Some cars have them on already, others do not. If you do not know: this app tells you after
-    the restart when iDrive did not load CarPlay. Then turn them on with a coding tool (E-Sys and
-    others). This app cannot do it.
-
-3.  SSH unlocked on the head unit.
-    Usual ways: FeatureInstaller, HU Tool, or the free serial-port method in the project's docs.
-    Or use "Unlock SSH (first time)" in this app: you need a USB stick and an unlock file you make
-    yourself with HU Tool. Step 2 tells you if it is still locked.
-
-EVERY TIME
-
--   A Windows laptop and an ENET cable (OBD port to the laptop's network port).
-    Bluetooth and ordinary Wi-Fi OBD dongles do not work: this needs a network link to the head unit.
-    Wi-Fi ENET adapters are not tested.
--   Ignition on, battery well charged.
--   For the phone: a good USB cable that carries data.
-
-NOT NEEDED
-
--   A USB stick for the install. The files go over the ENET cable.
-    (Besides unlocking SSH, a stick is only the emergency off switch: FAT32, with a file named disable_aacp.txt on it.
-    Plug it in and restart iDrive, and nothing of this project is loaded.)
-
-This is experimental software that changes your head unit. You use it at your own risk."""
+# (heading, [(what, in bold; the rest)])
+NEEDS = [
+    ('Once per car', [
+        ('The original NBT, 2013-2016 F-series.', 'Not CIC, not NBT Evo. To check: Menu > Navigation > press OPTION > '
+         'Navigation system version. The map name has NEXT in it.'),
+        ('SSH unlocked.', 'Not sure? Just try step 2, it tells you. If it is locked, use "Unlock SSH (first time)".'),
+        ('REMOTE_HMI and TERMINAL_UI on in the coding.', 'Not sure? Install first, this app tells you after the restart. '
+         'If they are off, turn them on with a coding tool such as E-Sys. This app cannot do that.')]),
+    ('Every time', [
+        ('A laptop and an ENET cable.', 'From the OBD port to the network port. Bluetooth and Wi-Fi OBD dongles do not '
+         'work.'),
+        ('Ignition on, battery well charged.', ''),
+        ('A good USB cable for the phone.', 'One that carries data, not only power.')]),
+    ('Good to know', [
+        ('Experimental, at your own risk.', 'This changes your head unit.'),
+        ('Emergency off switch.', 'A FAT32 USB stick with a file named disable_aacp.txt on it. Plug it in and restart '
+         'iDrive, and nothing of this project is loaded.')]),
+]
 
 
 NOT_LOADED = ('The files are on the head unit, but iDrive did not load them. Most likely REMOTE_HMI and TERMINAL_UI are '
@@ -507,7 +494,9 @@ def set_style(root, ttk):
     button('Quiet.TButton', side, side, c['soft'], None, c['raised'], slim, base, side)
     button('Danger.TButton', side, side, c['muted'], None, c['raised'], slim, base, side)
     button('Page.TButton', page, c['raised'], c['text'], None, c['hover'], pad, base, page)
-    for name, back in (('TEntry', side), ('Now.TEntry', now)):
+    button('Page.Accent.TButton', page, c['accent'], c['on_accent'], None, c['accent_hover'], pad, fonts['bold'], page)
+    button('Here.Quiet.TButton', side, side, c['text'], None, c['raised'], slim, fonts['bold'], side)
+    for name, back in (('TEntry', side), ('Now.TEntry', now), ('Page.TEntry', page)):
         skin(name + '.skin', box(back, c['field'], c['line']), ('focus', box(back, c['field'], c['lit'], thick=2)))
         style.layout(name, [(name + '.skin', {'sticky': 'nswe', 'children': [
             ('Entry.padding', {'sticky': 'nswe', 'children': [('Entry.textarea', {'sticky': 'nswe'})]})]})])
@@ -560,7 +549,11 @@ def dark_title(window):
 
 # What stands out in the large message: for people who only glance at it.
 BOLD = re.compile('|'.join((
-    'iDrive is still starting', 'SSH was never unlocked', 'wait a minute', 'ENET cable in', 'Ignition on', '(?:leave the )?ignition on',
+    'iDrive is still starting', 'SSH was never unlocked', 'wait a minute', 'ENET cable in', 'Ignition on',
+    '(?:leave the )?ignition on', r'Next: [^\n]+', r'ts&SK412', 'FAT32', 'It ends with an error', '[Ll]eave the stick in',
+    'can brick the unit', r'HU Tool(?: \([^)\n]+\))?', 'Settings > Software update > Update software',
+    'Wait a few minutes', 'wait 30-40 minutes', 'Take the stick out', 'Take it to the car', 'Serial port', 'FeatureInstaller',
+    'OBD / ENET cable', 'The stick is ready', 'Only one version is on the car',
     'VPN off', 'REMOTE_HMI and TERMINAL_UI', 'do not lock the car', 'Leave the cable in', 'type its password',
     'hold BACK', 'Hold the power button', 'Now restart iDrive', 'Restart iDrive', 'needs internet', 'No internet',
     'wrong user or password', r'\b20\d\d\.\d+\.\d+[\w.+-]*\w', r'"[^"\n]+"')))
@@ -667,6 +660,295 @@ class Link:
 
 # --------------------------------------------------------------------------------------------------------------------
 # the window
+class Unlock:
+    """The window that opens SSH on a stock NBT, one page at a time. Nothing is locked: every page can be opened from the
+    marks at the top. The work is nbt_ssh_unlock's; the unlock file is the user's own, this app never makes it."""
+    PAGES = [
+        ('File', 'Get your unlock file',
+         'A small file named UPDxxxxx.bin. This app does not make it.\n'
+         '- Free: make it with HU Tool (Patching > NBT-SSH > Generate).\n'
+         '- Only use a file you trust. A wrong one can brick the unit, and this app cannot tell if it is the right one '
+         'for your car.'),
+        ('Stick', 'Put it on a USB stick',
+         'Use an empty stick, formatted as FAT32. This app copies the file, names it right and checks the copy.'),
+        ('Update', 'Run it in the car',
+         '- Ignition on, stick in.\n'
+         '- iDrive: Settings > Software update > Update software.\n'
+         '- It ends with an error. That is normal, it does not mean it failed.'),
+        ('Restart', 'Restart iDrive',
+         'Leave the stick in, connect the ENET cable, then restart. A few minutes after that SSH should be open.'),
+        ('Keep', 'Keep SSH open',
+         'One last thing: without this, SSH can close again when the stick comes out.'),
+    ]
+    OTHER = ('This window uses the USB stick way. Others, not in this app:\n'
+             '- Serial port: free, but you have to open the unit.\n'
+             '- FeatureInstaller: paid.\n'
+             '- OBD / ENET cable: experimental. Better wait until valinet supports it.')
+
+    def __init__(self, app):
+        self.app, self.page, self.busy = app, 0, False
+        self.source = self.stick = self.written = self.found = self.over = None
+        self.seen = self.restarted = False      # past the update in the car; the restart was sent
+        tk, ttk, px, fonts = app.tk, app.ttk, app.px, app.fonts
+        self.window = app.popup('Unlock SSH (first time)')
+        self.window.columnconfigure(0, weight=1)
+
+        # --- the marks of the pages
+        top = ttk.Frame(self.window, padding=(px(18), px(12)))
+        top.grid(row=0, column=0, sticky='ew')
+        self.marks = []
+        for i, (name, _, _) in enumerate(self.PAGES):
+            top.columnconfigure(i, weight=1)
+            cell = ttk.Frame(top)
+            cell.grid(row=0, column=i)
+            mark = ttk.Label(cell, compound='center', font=fonts['bold'])
+            mark.pack(side='left', padx=(0, px(2)))
+            mark.bind('<Button-1>', lambda event, i=i: self.busy or self.show(i))
+            button = ttk.Button(cell, text=name, width=0, style='Quiet.TButton', command=lambda i=i: self.show(i))
+            button.pack(side='left')
+            self.marks.append((mark, button))
+
+        # --- the page
+        page = tk.Frame(self.window, background=UI['page'], padx=px(32), pady=px(20))
+        page.grid(row=1, column=0, sticky='nsew')
+        page.columnconfigure(0, weight=1, minsize=px(580))
+        page.rowconfigure(2, minsize=px(118))
+        page.rowconfigure(3, minsize=px(92))
+        page.rowconfigure(4, minsize=px(16))
+
+        def text(parent, font, colour, **more):
+            return tk.Label(parent, background=UI['page'], foreground=UI[colour], font=fonts[font], anchor='w',
+                            justify='left', padx=0, **more)
+        self.where = text(page, 'bold', 'soft')
+        self.where.grid(row=0, column=0, sticky='w')
+        self.title = text(page, 'state', 'text')
+        self.title.grid(row=1, column=0, sticky='w', pady=(px(2), px(2)))
+        self.message = Message(page, tk, fonts)
+        self.message.box.grid(row=2, column=0, sticky='new')
+        fields = tk.Frame(page, background=UI['page'])
+        fields.grid(row=3, column=0, sticky='new')
+        fields.columnconfigure(1, weight=1)
+        self.digits, self.lines = tk.StringVar(), {}
+        for row, (key, name) in enumerate((('file', 'Unlock file'), ('stick', 'USB stick'),
+                                           ('vin', 'Last 5 of the VIN (optional)'), ('password', 'Head unit password'))):
+            label = text(fields, 'base', 'soft', text=name)
+            label.grid(row=row, column=0, sticky='w', padx=(0, px(14)), pady=px(3))
+            if key in ('file', 'stick'):
+                value = text(fields, 'bold', 'text')
+            else:
+                value = ttk.Entry(fields, font=fonts['base'], width=24, style='Page.TEntry',
+                                  textvariable=self.digits if key == 'vin' else app.password,
+                                  show='' if key == 'vin' else '\u2022')
+                value.bind('<Return>', lambda event: self.primary.invoke())
+            value.grid(row=row, column=1, sticky='w', pady=px(3))
+            self.lines[key] = (label, value)
+        self.hint = text(fields, 'small', 'muted', text='Often it is ts&SK412. It is never saved.')
+        self.hint.grid(row=4, column=1, sticky='w')
+        self.bar = ttk.Progressbar(page, mode='indeterminate')
+        self.bar.grid(row=4, column=0, sticky='ew')
+        self.bar.grid_remove()
+        foot = tk.Frame(page, background=UI['page'])
+        foot.grid(row=5, column=0, sticky='ew', pady=(px(8), 0))
+        self.back = ttk.Button(foot, text='Back', style='Page.TButton', command=lambda: self.show(self.page - 1))
+        self.primary = ttk.Button(foot, style='Page.Accent.TButton')
+        self.primary.pack(side='right')
+        self.second = ttk.Button(foot, style='Page.TButton')
+        self.skip = ttk.Button(foot, text='Skip', style='Page.TButton', command=lambda: self.show(self.page + 1))
+        self.show(0)
+        app.place(self.window)
+        self.look()
+
+    def alive(self):
+        return bool(self.window.winfo_exists())
+
+    def show(self, page, message=None, title=None, colour='text'):
+        """This page; with another title and message when something happened on it."""
+        self.page, self.over = page, None
+        self.seen = self.seen or page > 2
+        self.where.configure(text='Unlock SSH, %d of %d' % (page + 1, len(self.PAGES)))
+        self.title.configure(text=title or self.PAGES[page][1], foreground=UI[colour])
+        self.message.configure(text=message or self.PAGES[page][2])
+        self.refresh()
+        if page == 4 and not self.busy:
+            self.lines['password'][1].focus_set()
+
+    def finish(self, title, message):
+        """Nothing left to do here."""
+        self.show(4, message, title, 'ok')
+        self.over = True
+        self.where.configure(text='Unlock SSH')
+        self.refresh()
+
+    def refresh(self):
+        app, page = self.app, self.page
+        done = [self.over or self.source, self.over or self.written, self.over or self.seen, self.over or self.found,
+                self.over]
+        for i, (mark, button) in enumerate(self.marks):
+            state = 'done' if done[i] else 'now' if i == page else 'later'
+            mark.configure(image=app.marks[state, False], text='\u2713' if done[i] else str(i + 1), foreground=UI[
+                {'done': 'on_ok', 'now': 'on_accent', 'later': 'muted'}[state]])
+            button.configure(style='Here.Quiet.TButton' if i == page and not self.over else 'Quiet.TButton')
+        shown = () if self.over else {0: ('file',) if self.source else (), 1: ('file', 'stick', 'vin'),
+                                      4: ('password',)}.get(page, ())
+        for key, widgets in self.lines.items():
+            for widget in widgets:
+                widget.grid() if key in shown else widget.grid_remove()
+        self.hint.grid() if 'password' in shown else self.hint.grid_remove()
+        self.lines['file'][1].configure(text=self.short(os.path.basename(self.source or '') or 'not chosen yet'))
+        self.lines['stick'][1].configure(text=self.short(self.stick or 'not chosen yet'))
+
+        # one filled button: what to do now. Next to it what else there is.
+        second = None
+        if self.over:
+            first = ('Close', self.window.destroy) if app.car else ('Connect to my car', self.connect)
+        elif page == 0:
+            first = ('Next', lambda: self.show(1)) if self.source else ('Choose the file...', self.choose_file)
+            second = ('Other file...', self.choose_file) if self.source else (
+                'Other ways', lambda: self.show(0, self.OTHER, 'Other ways to unlock'))
+        elif page == 1:
+            first = ('Write the stick', self.write) if self.stick else ('Choose the stick...', self.choose_stick)
+            second = ('Other stick...', self.choose_stick) if self.stick else None
+        elif page == 2:
+            first = ('I saw the error', lambda: self.show(3))
+        elif page == 3:
+            first, second = ('Restart iDrive', self.restart), ('Find SSH', self.find)
+            if self.restarted:
+                first, second = second, ('Restart again', self.restart)
+        else:
+            first = ('Keep SSH open', self.keep)
+            second = ('Connect to my car', self.connect) if self.found and not app.car else None
+        self.primary.configure(text=first[0], command=first[1])
+        for button, on in ((self.second, second), (self.skip, page in (0, 1, 3) and not self.over
+                                                   and first[0] != 'Next'), (self.back, page and not self.over)):
+            button.pack_forget()
+            if on:
+                button.pack(side='left' if button is self.back else 'right', padx=(0, self.app.px(8)))
+        if second:
+            self.second.configure(text=second[0], command=second[1])
+        for button in [b for _, b in self.marks] + [self.primary, self.second, self.skip, self.back]:
+            button.configure(state='disabled' if self.busy else 'normal')
+
+    @staticmethod
+    def short(text):
+        return text if len(text) <= 46 else '...' + text[-43:]
+
+    def run(self, title, message, job, done, failed):
+        """job() in the background; failed: the large line when it went wrong. The window can be closed meanwhile."""
+        if self.app.busy:
+            self.message.configure(text='The other window is still working. Wait until it is done, then try again.')
+            return
+        self.busy = True
+        self.show(self.page, message, title)
+        self.bar.grid()
+        self.bar.start(15)
+
+        def ended(show):
+            def end(result):
+                self.busy = False
+                if self.alive():
+                    self.bar.stop()
+                    self.bar.grid_remove()
+                    show(result)
+            return end
+        self.app.background(job, ended(done), ended(
+            failed if callable(failed) else lambda error: self.show(self.page, error, failed, 'bad')))
+
+    def look(self):
+        """Some cars are open already: then say so, unless the user has started. Not a job: nothing waits for it."""
+        app = self.app
+        host = (app.hosts or [engine.DEFAULT_HOST])[0]
+        if app.car:
+            self.finish('Already unlocked', 'You are connected to your car. There is nothing to unlock.')
+            return
+
+        def tell(port):
+            if not port or not self.alive() or self.busy or self.page or self.source:
+                return
+            if port == unlock.UNLOCK_PORT:
+                self.found = (host, port)
+                self.show(4, 'Your car already lets this app in, on port %d. Only this is left: without it, SSH can close '
+                             'again when the stick comes out.' % port)
+            else:
+                self.finish('Already unlocked', 'Your car already answers. You do not need to unlock it.\n'
+                                                'Next: connect, then install.')
+        threading.Thread(target=lambda: app.events.put(lambda port=unlock.ssh_port(host, app.ports): tell(port)),
+                         daemon=True).start()
+
+    # --- the pages' actions
+    def choose_file(self):
+        path = self.app.files.askopenfilename(parent=self.window, title='Your UPDxxxxx.bin from HU Tool',
+                                              filetypes=[('NBT unlock file', '*.bin'), ('All files', '*.*')])
+        if path and self.alive():
+            self.source, self.written = path, None
+            self.show(0)
+
+    def choose_stick(self):
+        path = self.app.files.askdirectory(parent=self.window, title='The USB stick (its drive)')
+        if path and self.alive():
+            self.stick, self.written = path, None
+            self.show(1)
+
+    def write(self):
+        if not self.source:
+            self.show(0, 'Choose the unlock file first, then the stick.')
+            return
+        source, stick, digits = self.source, self.stick, self.digits.get()      # not in the thread: Tk
+
+        def done(written):
+            self.written = written
+            self.show(2, 'The stick is ready (%s). Take it to the car.\n%s' % (
+                os.path.basename(str(written)), self.PAGES[2][2]))
+        self.run('Writing the stick', 'Copying the file and checking the copy.',
+                 lambda: unlock.prepare_stick(source, stick, digits), done, 'Stick not ready')
+
+    def restart(self):
+        host = (self.app.hosts or [engine.DEFAULT_HOST])[0]
+
+        def done(_):
+            self.restarted = True
+            self.show(3, '- Leave the stick in and the ignition on.\n- Wait a few minutes, until iDrive is back.\n'
+                         '- Then click "Find SSH".', 'iDrive is restarting')
+        self.run('Restarting iDrive', 'Sending the restart over the cable. Leave the stick in.',
+                 lambda: engine.reboot(None, self.app.log, host=host), done, 'Restart not sent')
+
+    def find(self):
+        def done(found):
+            self.found = found
+            self.show(4, 'It worked, SSH is open (%s, port %d).\n%s' % (found + (self.PAGES[4][2],)))
+
+        def failed(error):
+            self.restarted = True
+            self.show(3, '- Just restarted? Wait a few minutes, then "Find SSH" again.\n'
+                         '- Still nothing? Leave the stick in and the ignition on, wait 30-40 minutes without touching '
+                         'anything, then "Find SSH" again.' if 'never unlocked' in error else error, 'Not open yet'
+                      if 'never unlocked' in error else 'Car not found', 'bad')
+        self.run('Looking for SSH', 'Leave the stick in.',
+                 lambda: find_car(self.app.log, self.app.hosts, self.app.ports), done, failed)
+
+    def keep(self):
+        app, password, found = self.app, self.app.password.get(), self.found
+        if not password:
+            self.show(4, 'Type the head unit password first.')
+            return
+
+        def job():
+            host, port = found or find_car(lambda text: None, app.hosts, app.ports)
+            nbt = engine.Nbt(host, port, 'root', password=password, log=app.log)
+            try:
+                return unlock.make_permanent(nbt, app.log)
+            finally:
+                nbt.close()
+        self.run('Keeping SSH open', 'Storing the setting on the head unit. Leave the cable in.', job,
+                 lambda _: self.finish('SSH stays open', 'Done, you never have to do this again.\n- Take the stick out.\n'
+                                                         '- Next: connect, then install.'), 'Not stored')
+
+    def connect(self):
+        if self.app.busy:
+            return
+        self.window.destroy()
+        self.app.do_connect()
+
+
 class App:
     STEPS = [('Download', 'Get newest version'), ('Connect', 'Find my car'),
              ('Install', 'Install / Update'), ('Restart', 'Restart iDrive')]
@@ -677,8 +959,8 @@ class App:
 
     def __init__(self, hosts=None, ports=PORTS):
         import tkinter as tk
-        from tkinter import filedialog, messagebox, ttk
-        self.tk, self.ttk, self.box, self.files = tk, ttk, messagebox, filedialog
+        from tkinter import filedialog, ttk
+        self.tk, self.ttk, self.files = tk, ttk, filedialog
         self.hosts, self.ports = hosts, ports
         self.events = queue.Queue()
         self.busy = False
@@ -692,6 +974,7 @@ class App:
         self.online = None          # the releases on GitHub, once the list was asked for
         self.failed = None          # the step that went wrong last
         self.picked = False         # the version was chosen by hand: then also an older one is the next step
+        self.unlocking = self.needs = None      # those windows, while open
         self.opened = False         # the details were opened by an error, not by hand
         root.columnconfigure(1, weight=1)
         root.rowconfigure(0, weight=1)
@@ -775,6 +1058,9 @@ class App:
         self.bar = ttk.Progressbar(screen, maximum=1.0)
         self.bar.grid(row=3, column=0, columnspan=2, sticky='ew')
         self.bar.grid_remove()
+        self.help = ttk.Button(screen, text='Unlock SSH...', style='Page.TButton', command=self.do_unlock)
+        self.help.grid(row=3, column=0, columnspan=2, sticky='w')      # only when a locked SSH is the likely reason
+        self.help.grid_remove()
         self.link = Link(screen, tk, px, fonts)
         self.link.canvas.grid(row=4, column=0, columnspan=2, sticky='nsew')
         self.details = tk.Frame(screen, background=UI['page'])
@@ -821,6 +1107,7 @@ class App:
         root.minsize(least_w, least_h)
         root.geometry('%dx%d' % (max(least_w, min(px(1040), root.winfo_screenwidth() - px(80))),
                                  max(least_h, min(px(600), root.winfo_screenheight() - px(80)))))
+        root.protocol('WM_DELETE_WINDOW', self.close)
         self.pump()
 
     # --- helpers; everything the worker thread says goes through the queue
@@ -851,6 +1138,7 @@ class App:
         """The large line on the screen, the step above it and the text under it (None: as it is)."""
         self.where.configure(text='' if step is None else 'Step %d of %d' % (step + 1, len(self.STEPS)))
         self.state.configure(text=text, foreground=UI[colour])
+        self.help.grid_remove()
         if message is not None:
             self.message.configure(text=message)
 
@@ -862,6 +1150,13 @@ class App:
                             'whenever you like.' % self.car['versions'][self.car['running']])
         else:
             self.show_state(self.BEFORE[step], message=self.full[step], step=step)
+
+    def then(self):
+        """The line that says what comes next, for after a step."""
+        step = self.next_step()
+        return ('You have this version already. Nothing left to do.' if step is None else
+                ('Next: get the newest version.', 'Next: plug the ENET cable into the car and connect.',
+                 'Next: install %s.' % (self.release[1] if self.release else ''), 'Next: restart iDrive.')[step])
 
     def show_details(self, on, by_error=False):
         self.opened = on and by_error
@@ -1037,10 +1332,72 @@ class App:
         return not (self.car and self.car['versions'])
 
     def pump(self):
-        while not self.events.empty():
-            self.events.get()()
-        self.link.tick()
-        self.root.after(40, self.pump)
+        try:
+            while not self.events.empty():
+                self.events.get()()
+            self.link.tick()
+        finally:                    # whatever went wrong in one of them: without this the window would hang for good
+            self.root.after(40, self.pump)
+
+    # --- the other windows
+    def popup(self, title):
+        """A new window, hidden until place(). Escape closes it."""
+        window = self.tk.Toplevel(self.root)
+        window.withdraw()
+        window.title(title)
+        window.configure(background=UI['side'])
+        window.resizable(False, False)
+        window.transient(self.root)
+        window.bind('<Escape>', lambda event: window.destroy())
+        dark_title(window)
+        return window
+
+    def place(self, window):
+        """Show it over the middle of the main window, all of it on the screen."""
+        window.update_idletasks()
+        at = []
+        for size, own, start, screen in (
+                (self.root.winfo_width(), window.winfo_reqwidth(), self.root.winfo_rootx(), window.winfo_screenwidth()),
+                (self.root.winfo_height(), window.winfo_reqheight(), self.root.winfo_rooty(),
+                 window.winfo_screenheight() - self.px(40))):
+            at.append(max(0, min(start + (size - own) // 2, screen - own)))
+        window.geometry('+%d+%d' % tuple(at))
+        window.deiconify()
+        window.lift()
+        window.focus_set()
+
+    def ask(self, title, text, yes, careful=False):
+        """True when the button named by yes was clicked. careful: Enter does not do it."""
+        px, answer = self.px, []
+        window = self.popup(TITLE)
+        page = self.tk.Frame(window, background=UI['page'], padx=px(28), pady=px(22))
+        page.pack()
+        for line, font, colour in ((title, 'title', 'text'), (text, 'lead', 'soft')):
+            self.tk.Label(page, text=line, font=self.fonts[font], background=UI['page'], foreground=UI[colour],
+                          wraplength=px(430), justify='left', anchor='w', padx=0).pack(fill='x', pady=(0, px(8)))
+        self.tk.Frame(page, background=UI['page'], width=px(430)).pack()
+
+        def choose():
+            answer.append(True)
+            window.destroy()
+        go = self.ttk.Button(page, text=yes, style='Page.Accent.TButton', command=choose)
+        go.pack(side='right', pady=(px(10), 0))
+        no = self.ttk.Button(page, text='Cancel', style='Page.TButton', command=window.destroy)
+        no.pack(side='right', padx=(0, px(8)), pady=(px(10), 0))
+        for button in (go, no):
+            button.bind('<Return>', lambda event, button=button: button.invoke())
+        self.place(window)
+        (no if careful else go).focus_set()
+        if not window.winfo_viewable():     # shown already: waiting for it would never end
+            window.wait_visibility()
+        window.grab_set()
+        window.wait_window()
+        return bool(answer)
+
+    def close(self):
+        if not self.busy or self.ask('Still working', 'Closing now stops it half way. Better wait until it is done.',
+                                     'Close anyway', careful=True):
+            self.root.destroy()
 
     def work(self, step, job, done=None, titles=None):
         """job() in a thread; done(its result) in the window. An error goes to the step's line. titles: the large line
@@ -1068,10 +1425,17 @@ class App:
             if error and error.startswith('Found the head unit'):       # no password typed yet: nothing went wrong
                 self.show_state('Type the password', step=shown)
                 self.set_status(step, error)
+                self.message.configure(text=error + '\nOften it is ts&SK412. This app never saves it.')
+                self.rows[1]['entry'].focus_set()
             elif error:
                 self.failed = step if own else None
                 self.show_state(titles[2], 'bad', step=shown)
-                self.set_status(step, error)
+                if own:
+                    self.set_status(step, error)
+                else:
+                    self.message.configure(text=error)
+                if 'never unlocked' in error:
+                    self.help.grid()
                 self.write('Error: ' + error)
                 self.show_details(True, by_error=True)
             else:
@@ -1141,22 +1505,33 @@ class App:
 
     # --- the steps
     def show_needs(self):
-        window = self.tk.Toplevel(self.root)
-        window.title('What do I need?')
-        window.configure(background=UI['side'])
-        dark_title(window)
-        px = self.px
-        text = self.tk.Text(window, width=92, height=30, wrap='word', padx=px(22), pady=px(16),
-                            font=self.fonts['base'], background=UI['side'], foreground=UI['text'], relief='flat',
-                            borderwidth=0, highlightthickness=0, spacing1=px(2))
-        text.tag_configure('head', font=self.fonts['step'])
-        for line in NEEDS.split('\n'):
-            text.insert('end', line + '\n', 'head' if line.isupper() or line.startswith('BEFORE YOU') else '')
-        text.configure(state='disabled')
-        scroll = self.ttk.Scrollbar(window, command=text.yview)
-        scroll.pack(side='right', fill='y')
-        text.configure(yscrollcommand=scroll.set)
-        text.pack(side='left', fill='both', expand=True)
+        if self.needs and self.needs.winfo_exists():
+            self.needs.lift()
+            return
+        px, fonts = self.px, self.fonts
+        self.needs = window = self.popup('What do I need?')
+        page = self.tk.Frame(window, background=UI['page'], padx=px(28), pady=px(16))
+        page.pack()
+        page.columnconfigure(1, minsize=px(560))
+
+        def text(line, font, colour, **more):
+            return self.tk.Label(page, text=line, font=fonts[font], background=UI['page'], foreground=UI[colour],
+                                 anchor='w', justify='left', padx=0, pady=0, wraplength=px(560), **more)
+        row = 0
+        for heading, items in NEEDS:
+            text(heading, 'title', 'text').grid(row=row, column=0, columnspan=2, sticky='w', pady=(px(8), px(4)))
+            row += 1
+            for what, more in items:
+                self.tk.Frame(page, background=UI['lit'], width=px(6), height=px(6)).grid(
+                    row=row, column=0, sticky='nw', padx=(px(2), px(12)), pady=(px(7), 0))
+                text(what, 'bold', 'text').grid(row=row, column=1, sticky='w')
+                if more:
+                    text(more, 'base', 'soft').grid(row=row + 1, column=1, sticky='w')
+                self.tk.Frame(page, background=UI['page'], height=px(6)).grid(row=row + 2, column=1)
+                row += 3
+        self.ttk.Button(page, text='Close', style='Page.TButton', command=window.destroy).grid(
+            row=row, column=1, sticky='e')
+        self.place(window)
 
     def do_download(self):
         def done(result):
@@ -1164,6 +1539,7 @@ class App:
             self.set_status(0, 'Ready: %s (%s)' % (result[1], result[2]))
             if self.car:
                 self.set_status(2, 'Ready to install.')
+            self.message.configure(text='%s is on this laptop.\n%s' % (result[1], self.then()))
         self.set_status(0, 'Looking for the newest version ...')
         self.work(0, lambda: get_latest(self.log, self.progress), done)
 
@@ -1179,7 +1555,12 @@ class App:
             if not password:
                 raise InstallError('Found the head unit at %s. Now type its password and click again.' % host)
             self.say(1, 'Found it at %s. Logging in ...' % host)
-            nbt = engine.Nbt(host, port, 'root', password=password, log=self.log)
+            try:
+                nbt = engine.Nbt(host, port, 'root', password=password, log=self.log)
+            except InstallError as exc:
+                if 'Login failed' in str(exc):
+                    raise InstallError('%s\nOften it is ts&SK412.' % exc)
+                raise
             try:
                 return (host, port, password), read_car(nbt)
             finally:
@@ -1188,9 +1569,9 @@ class App:
         def done(result):
             self.login, self.car = result
             self.set_status(1, describe(self.car))
-            self.set_status(2, 'Ready to install.' if self.release else 'Do step 1 first.')
-            if self.car['versions']:
-                self.set_status(3, 'Ready.')
+            self.set_status(2, 'Do step 1 first.' if not self.release else
+                            'Ready to install.' if not self.up_to_date() else 'Your car is up to date.')
+            self.message.configure(text='%s\n%s' % (describe(self.car), self.then()))
         self.work(1, job, done)
 
     def do_install(self):
@@ -1200,13 +1581,11 @@ class App:
         if not self.car:
             self.need(1, 'Connect to your car first, then install. ENET cable in, ignition on, password typed.')
             return
-        if not self.box.askyesno(TITLE, 'Before you go on:\n\n'
-                                 '  - battery charged, ignition on\n'
-                                 '  - an original NBT (the map name has NEXT in it)\n'
-                                 '  - you accept that this is experimental and at your own risk\n\n'
-                                 '%sInstall %s now?' % (
-                                     'This version is on the car already. That is fine, it is installed again.\n\n'
-                                     if self.release[1] in self.car['versions'].values() else '', self.release[1])):
+        again = self.release[1] in self.car['versions'].values()
+        if not self.ask('Install %s%s?' % (self.release[1], ' again' if again else ''),
+                        '- Battery charged, ignition on.\n'
+                        '- This is an original NBT (the map name has NEXT in it).\n'
+                        '- You accept that this is experimental and at your own risk.', 'Install'):
             return
         total = len(engine.load_manifest()['files'])
         count = [0]
@@ -1224,6 +1603,7 @@ class App:
             self.set_status(2, 'Done. The old version is still there if you want it back.'
                             if previous_slot(self.car) else 'Done.')
             self.set_status(3, 'Now restart iDrive.')
+            self.message.configure(text='%s is on the car, but does not run yet.\nNext: restart iDrive.' % self.release[1])
         self.set_status(2, 'Starting ...')
         self.work(2, self.with_car(lambda nbt: engine.install(nbt, log)), done)
 
@@ -1231,10 +1611,10 @@ class App:
         """A restart with no version of this project to wait for: not connected (then through the car's gateway, without
         a password), or nothing installed."""
         login = self.login if self.car else None
-        if not self.box.askyesno(TITLE, 'Restart iDrive now? It is gone for a minute or two.' + (
-                '' if login else '\n\nYou are not connected, so this app cannot see what is installed. If you installed a '
-                'version in the last few minutes, connect first (step 2): a restart during its 2-minute check can '
-                'make the car go back to the version before.')):
+        if not self.ask('Restart iDrive?', 'It is gone for a minute or two.' + (
+                '' if login else '\n\nYou are not connected. If you installed a version in the last few minutes, cancel '
+                'and connect first (step 2): a restart during its 2-minute check can make the car go back to the version '
+                'before.'), 'Restart'):
             return
 
         def job():
@@ -1252,8 +1632,8 @@ class App:
         if not (self.car and self.car['versions']):
             self.restart_only()
             return
-        if not self.box.askyesno(TITLE, 'Restart iDrive now?\n\nA new version then checks itself for 2 minutes. Leave '
-                                 'the ignition on and do not lock the car until this window says it is done.'):
+        if not self.ask('Restart iDrive?', '- The new version checks itself for 2 minutes after that.\n'
+                        '- Leave the ignition on and do not lock the car until this window says it is done.', 'Restart'):
             return
         password = self.login[2]
 
@@ -1293,12 +1673,7 @@ class App:
     def show_options(self, result):
         known, on = result
         self.show_next()
-        window = self.tk.Toplevel(self.root)
-        window.title('Cluster and HUD')
-        window.transient(self.root)
-        px = self.px
-        window.configure(background=UI['side'])
-        dark_title(window)
+        window, px = self.popup('Cluster and HUD'), self.px
         frame = self.ttk.Frame(window, padding=px(20))
         frame.pack()
         self.ttk.Label(frame, text='Which instrument cluster?', style='Step.TLabel').pack(anchor='w')
@@ -1326,6 +1701,7 @@ class App:
                                                       else 'Nothing changed.'),
                       ('Saving settings', 'Settings saved', 'Settings not saved'))
         self.ttk.Button(frame, text='Save', command=save, style='Accent.TButton').pack(anchor='e')
+        self.place(window)
 
     def do_back(self):
         if self.lacks_version('Connect to your car first, then go back to the previous version.'):
@@ -1335,8 +1711,8 @@ class App:
             self.show_state('No previous version', message='Only one version is on the car. After the next update you can '
                                                            'go back to this one.')
             return
-        if self.box.askyesno(TITLE, 'Go back to %s?\n\nThe version you have now stays on the head unit too.'
-                             % self.car['versions'][slot]):
+        if self.ask('Go back to %s?' % self.car['versions'][slot],
+                    'The version you have now stays on the head unit too.', 'Go back'):
             self.work(3, self.with_car(lambda nbt: go_back(nbt, self.log)),
                       lambda version: self.set_status(3, 'Restart iDrive to go back to %s.' % version),
                       ('Going back', 'Ready to go back', 'Not changed'))
@@ -1349,14 +1725,15 @@ class App:
                                               initialfile='nbt-aa-logs-%s.zip' % time.strftime('%Y%m%d-%H%M%S'))
         if target:
             self.work(3, self.with_car(lambda nbt: engine.save_logs(nbt, self.log, target)),
-                      lambda result: self.set_status(3, 'Logs saved. They can hold private things (street names, '
-                                                        'phone names): look before you post them.'),
+                      lambda result: self.message.configure(text='They can hold private things (street names, phone '
+                                                                'names): look before you post them.'),
                       ('Saving logs', 'Logs saved', 'Logs not saved'))
 
     def do_uninstall(self):
         if self.lacks_version('Connect to your car first, then uninstall.'):
             return
-        if self.box.askyesno(TITLE, 'Remove CarPlay / Android Auto and all its settings from the head unit?'):
+        if self.ask('Uninstall?', 'This removes CarPlay / Android Auto and all its settings from the head unit.',
+                    'Uninstall', careful=True):
             def done(result):
                 self.set_status(1, describe(self.car))
                 self.set_status(3, 'Removed. Hold the power button for about 30 seconds to restart iDrive.')
@@ -1364,120 +1741,10 @@ class App:
                       ('Removing', 'Removed', 'Not removed'))
 
     def do_unlock(self):
-        """A one-time wizard: prepare the user's own HU Tool stick, restart over the cable, then make SSH permanent.
-        The app never makes the unlock file; the user brings their own (see nbt_ssh_unlock)."""
-        tk, ttk, px = self.tk, self.ttk, self.px
-        host = (self.hosts or [engine.DEFAULT_HOST])[0]
-        pick = {'bin': None, 'stick': None, 'found': None}
-        win = tk.Toplevel(self.root)
-        win.title('Unlock SSH (first time)')
-        win.transient(self.root)
-        win.configure(background=UI['side'])
-        dark_title(win)
-        frame = ttk.Frame(win, padding=px(20))
-        frame.pack(fill='both', expand=True)
-        intro = tk.Text(frame, width=88, height=16, wrap='word', padx=0, pady=0, font=self.fonts['base'],
-                        background=UI['side'], foreground=UI['text'], relief='flat', borderwidth=0,
-                        highlightthickness=0, spacing1=px(2))
-        intro.insert('1.0', unlock.STEPS)
-        intro.configure(state='disabled')
-        intro.pack(fill='x')
-        status = ttk.Label(frame, font=self.fonts['bold'], wraplength=px(640), justify='left',
-                           text='You bring your own UPDxxxxx.bin, made by HU Tool. This app does not make it.')
-
-        def say(text):
-            status.configure(text=text)
-
-        row1 = ttk.Frame(frame)
-        row1.pack(fill='x', pady=(px(10), 0))
-        binlbl = ttk.Label(row1, text='no file chosen', style='Mute.TLabel')
-
-        def choose_bin():
-            path = self.files.askopenfilename(title='Your UPDxxxxx.bin from HU Tool',
-                                              filetypes=[('NBT unlock file', '*.bin'), ('All files', '*.*')])
-            if path:
-                pick['bin'] = path
-                binlbl.configure(text=os.path.basename(path))
-        ttk.Button(row1, text='1. Choose unlock file (.bin)', command=choose_bin).pack(side='left')
-        binlbl.pack(side='left', padx=px(8))
-
-        row2 = ttk.Frame(frame)
-        row2.pack(fill='x', pady=(px(6), 0))
-        sticklbl = ttk.Label(row2, text='no stick chosen', style='Mute.TLabel')
-
-        def choose_stick():
-            path = self.files.askdirectory(title='The USB stick (its drive)')
-            if path:
-                pick['stick'] = path
-                sticklbl.configure(text=path)
-        ttk.Button(row2, text='2. Choose USB stick', command=choose_stick).pack(side='left')
-        sticklbl.pack(side='left', padx=px(8))
-
-        row3 = ttk.Frame(frame)
-        row3.pack(fill='x', pady=(px(6), 0))
-        ttk.Label(row3, text='Last 5 of VIN (optional):').pack(side='left')
-        vin = tk.StringVar()
-        ttk.Entry(row3, textvariable=vin, width=10, font=self.fonts['base']).pack(side='left', padx=px(6))
-
-        def prepare():
-            if not pick['bin'] or not pick['stick']:
-                say('Choose your .bin file and the USB stick first.')
-                return
-            digits = vin.get()                    # read the field here, not in the worker thread (Tk is not thread-safe)
-            self.background(lambda: unlock.prepare_stick(pick['bin'], pick['stick'], digits),
-                            lambda written: say('Stick ready: %s. Put it in the car: Settings > Software update > '
-                                                'Update software (it ends with an error, that is normal). Then step 4.'
-                                                % os.path.basename(str(written))), say)
-        ttk.Button(row3, text='3. Prepare stick', command=prepare).pack(side='left', padx=(px(12), 0))
-
-        row4 = ttk.Frame(frame)
-        row4.pack(fill='x', pady=(px(10), 0))
-
-        def restart():
-            say('Restarting the head unit over the cable. Leave the stick in.')
-            self.background(lambda: engine.reboot(None, self.log, host=host),
-                            lambda _: say('Restarting. About 2 minutes after it comes back, click step 5.'), say)
-        ttk.Button(row4, text='4. Restart head unit', command=restart).pack(side='left')
-
-        def find():
-            def ok(found):
-                pick['found'] = found
-                say('SSH is open on %s port %d. Type the head unit password, then step 6.' % found)
-            self.background(lambda: find_car(self.log, self.hosts, self.ports), ok, say)
-        ttk.Button(row4, text='5. Find SSH', command=find).pack(side='left', padx=(px(8), 0))
-
-        row5 = ttk.Frame(frame)
-        row5.pack(fill='x', pady=(px(10), 0))
-        ttk.Label(row5, text='Head unit password:').pack(side='left')
-        ttk.Entry(row5, textvariable=self.password, show='\u2022', width=22, font=self.fonts['base']).pack(side='left', padx=px(6))
-        ttk.Label(row5, text='default is often  ts&SK412', style='Mute.TLabel').pack(side='left', padx=px(8))
-
-        def permanent():
-            password = self.password.get()
-            if not password:
-                say('Type the head unit password first.')
-                return
-
-            def job():
-                found = pick['found'] or find_car(lambda text: None, self.hosts, self.ports)
-                nbt = engine.Nbt(found[0], found[1], 'root', password=password, log=self.log)
-                try:
-                    return unlock.make_permanent(nbt, self.log)
-                finally:
-                    nbt.close()
-            self.background(job, lambda _: say('SSH is permanent. Take the stick out, close this window, and use '
-                                               '"Find my car". From now on it is just plug in and click.'), say)
-        ttk.Button(row5, text='6. Make SSH permanent', command=permanent).pack(side='left', padx=(px(12), 0))
-
-        status.pack(anchor='w', pady=(px(14), 0))
-
-        def _already(port):             # if SSH already answers, this whole wizard is unnecessary - say so up front
-            if port:
-                say('Good news: this car already answers SSH on port %d - you do NOT need to unlock it. '
-                    'Close this window and use "Find my car", then Install.' % port)
-        self.background(lambda: unlock.ssh_port(host), _already, lambda _: None)
-
-        ttk.Button(frame, text='Close', command=win.destroy).pack(anchor='e', pady=(px(10), 0))
+        if self.unlocking and self.unlocking.alive():
+            self.unlocking.window.lift()
+        else:
+            self.unlocking = Unlock(self)
 
 
 def main():
