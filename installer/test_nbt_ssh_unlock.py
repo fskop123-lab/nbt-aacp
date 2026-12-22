@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import nbt_aa_installer as engine  # noqa: E402
 import nbt_ssh_unlock as unlock  # noqa: E402
-from test_nbt_easy import FakeCar, PASSWORD, check, fails, quiet, FAILED  # noqa: E402
+from test_nbt_easy import FakeCar, PASSWORD, check, quiet, FAILED  # noqa: E402
 
 InstallErrors = (engine.InstallError, RuntimeError)
 
@@ -24,17 +24,21 @@ class UnlockCar(FakeCar):
     def __init__(self, **kw):
         self.sysdebug = 0            # what 'store' has kept
         self.stored = 0              # how many times store was called
+        self.echo = False            # repeats every line it is sent
+        self.store_works = True
         super().__init__(**kw)
 
     def sysetshell(self, stdin):
         pending, out = self.sysdebug, []
         for line in stdin.splitlines():
             line = line.strip()
+            if self.echo:
+                out.append('> ' + line)
             if line.startswith('getk') and unlock.SYS_KEY in line:
                 out.append('%s = 0x%02x' % (unlock.SYS_KEY, pending))
             elif line.startswith('setk') and unlock.SYS_KEY in line:
                 pending = int(line.split('=')[-1], 0) & 1
-            elif line == 'store':
+            elif line == 'store' and self.store_works:
                 self.sysdebug, self.stored = pending, self.stored + 1
                 out.append('stored')
         return '\n'.join(out) + '\n'
@@ -88,6 +92,21 @@ def test_stick():
     check(fails_u(lambda: unlock.prepare_stick(work / 'astext.bin', stick), 'text'),
           'stick: a text file (e.g. a .bin.txt) is caught')
     check(len(list(stick.iterdir())) == 1, 'stick: a refused file writes nothing to the stick')
+    synced, real_sync, real_replace = [], os.fsync, os.replace
+
+    def pulled_out(*names):
+        raise OSError('device not ready')
+    try:
+        os.fsync = lambda handle: (synced.append('sync'), real_sync(handle))
+        os.replace = lambda *names: (synced.append('name'), real_replace(*names))
+        unlock.prepare_stick(good, stick, digits='11111')
+        check(synced[:2] == ['sync', 'name'], 'stick: the file is on the stick before it gets its real name')
+        os.fsync = pulled_out
+        check(fails_u(lambda: unlock.prepare_stick(good, stick, digits='22222'), 'could not be written'),
+              'stick: pulled out too early is explained')
+        check(not [p for p in stick.iterdir() if '22222' in p.name], 'stick: and leaves no half-written file')
+    finally:
+        os.fsync, os.replace = real_sync, real_replace
     check(fails_u(lambda: unlock.prepare_stick(good, work / 'no-stick'), 'not a folder'),
           'stick: a missing stick folder is explained')
 
@@ -142,8 +161,45 @@ def test_permanent_refused():
         car.close()
 
 
+def test_permanent_doubtful():
+    """What must not be taken for a success."""
+    car = UnlockCar()
+    nbt = connect(car)
+    try:
+        car.store_works = False                              # takes the value, but does not keep it
+        check(fails_u(lambda: unlock.make_permanent(nbt, quiet), 'did not confirm'),
+              'permanent: a value that is not kept is no success')
+        car.store_works = car.echo = True
+        check(unlock.make_permanent(nbt, quiet) and car.sysdebug == 1, 'permanent: works when the head unit repeats every line')
+        car.sysetshell = lambda stdin: ''.join('> %s\n%s' % (line, 'error: access denied\n' if 'k ' in line else '')
+                                               for line in stdin.splitlines())
+        check(fails_u(lambda: unlock.make_permanent(nbt, quiet), 'did not confirm'),
+              'permanent: our own command repeated is no answer')
+        car.sysetshell = lambda stdin: 'SYS_DEBUG = 0x01\n' + ('store: write failed\n' if 'store' in stdin else '')
+        check(fails_u(lambda: unlock.make_permanent(nbt, quiet), 'did not confirm'),
+              'permanent: a store that complains is no success')
+    finally:
+        nbt.close()
+        car.close()
+
+
+def test_permanent_wrong_car():
+    for what, options, part in (('an NBT Evo', {'evo': True}, 'not an original NBT'),
+                                ('a Linux box', {'system': 'Linux'}, 'not a BMW head unit')):
+        car = UnlockCar(**options)
+        nbt = connect(car)
+        try:
+            check(fails_u(lambda: unlock.make_permanent(nbt, quiet), part) and 'sysetshell' not in car.sent,
+                  'permanent: %s is left alone' % what)
+        finally:
+            nbt.close()
+            car.close()
+
+
 def _reads():
     return (unlock._reads_one('SYS_DEBUG = 0x00\nSYS_DEBUG = 0x01\nstored') == 1
+            and unlock._reads_one('> getk SYS_DEBUG\n0x01\n') == 1
+            and unlock._reads_one('SYS_DEBUG: 1\nSYS_DEBUG: 0') == 0
             and unlock._reads_one('nothing here') is None)
 
 
@@ -152,5 +208,7 @@ if __name__ == '__main__':
     test_find()
     test_permanent()
     test_permanent_refused()
+    test_permanent_doubtful()
+    test_permanent_wrong_car()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
     sys.exit(1 if FAILED else 0)

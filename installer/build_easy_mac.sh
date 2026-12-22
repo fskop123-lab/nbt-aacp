@@ -8,4 +8,6 @@ python3 -m venv ../build/installer-venv-mac
 ../build/installer-venv-mac/bin/python -m pip install -q pyinstaller "paramiko>=3.4,<4"
 ../build/installer-venv-mac/bin/python -m PyInstaller --noconfirm --clean --windowed --name NBT-Easy-Installer \
   --distpath dist --workpath build --specpath build "$PWD/nbt_easy.py"
+# whoever gets the app gets the license and the notices with it (LICENSE, "Notices")
+cp ../LICENSE ../NOTICE.md dist/
 ls -ld dist/NBT-Easy-Installer.app

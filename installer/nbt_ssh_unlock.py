@@ -7,11 +7,13 @@ port if you open the unit (docs/SSH-ACCESS-SERIAL.md); or paid FeatureInstaller.
 on Bimmerfest and used by deathwalker80/nbt-companion-classic and others, is the USB file method - no opening the unit:
 
     1 You make the unlock file with HU Tool (Patching -> NBT-SSH -> Generate): a small `UPDxxxxx.bin`.
-    2 prepare_stick() copies THAT file onto an empty FAT32 stick, named UPD + 5 digits, and reads it back.
+    2 prepare_stick() copies THAT file onto an empty FAT32 stick, named UPD + 5 digits, and reads it back. Eject the
+      stick before it is pulled out.
     3 In the car: stick in, Settings -> Software update -> Update software. It ends with an error. That is expected.
     4 Restart the head unit with the stick still in. About two minutes later SSH answers on port 31.
     5 make_permanent() runs the head unit's own `sysetshell` to set SYS_DEBUG=0x01 and store it, so SSH stays open
       (then on port 22) after the stick comes out. This is the same key the serial method sets (docs/SSH-ACCESS-SERIAL.md).
+      It counts as done only when a second sysetshell, started after the store, reads the value back.
 
 WHAT THIS DOES NOT DO: it does NOT make or contain the `UPDxxxxx.bin` unlock file. You bring your own - make it free
 with HU Tool (a closed third-party program) or bring one you trust. prepare_stick() sanity-checks the file before it
@@ -26,7 +28,6 @@ Licence: as installer/nbt_aa_installer.py (LICENSE, NOTICE.md): free, noncommerc
 """
 import os
 import re
-import shutil
 import socket
 import sys
 import time
@@ -101,11 +102,35 @@ def prepare_stick(source_bin, stick_dir, digits=None):
     if not target.is_dir():
         raise InstallError('That is not a folder (is the USB stick plugged in?): %s' % target)
     written = target / stick_name(digits)
-    written.write_bytes(data)
-    if written.read_bytes() != data:
-        raise InstallError('The stick did not keep the file in one piece. Try another stick, FAT32 formatted.')
+    part = written.with_suffix('.part')         # the car must never find a half-written UPDxxxxx.bin
+    try:
+        try:
+            with open(part, 'wb') as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())          # onto the stick now, not whenever the computer gets to it
+            if part.read_bytes() != data:
+                raise InstallError('The stick did not keep the file in one piece. Try another stick, FAT32 formatted.')
+            os.replace(part, written)
+            _sync_folder(target)
+        finally:
+            if part.exists():
+                part.unlink()
+    except OSError as exc:
+        raise InstallError('The stick could not be written (%s). Is it full, write-protected or pulled out?' % exc)
     return written
 
+
+def _sync_folder(folder):
+    """The new name onto the stick too. Windows has no such call for a folder, and writes to a stick at once."""
+    if os.name == 'posix':
+        handle = os.open(str(folder), os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        except OSError:
+            pass                                # some file systems cannot; ejecting the stick does it then
+        finally:
+            os.close(handle)
 
 # --------------------------------------------------------------------------------------------------------------------
 # 2 Connect
@@ -123,16 +148,28 @@ def ssh_port(host, ports=(UNLOCK_PORT, NORMAL_PORT), timeout=1.5):
 # --------------------------------------------------------------------------------------------------------------------
 # make it permanent, over an SSH that the USB unlock has already opened
 # The head unit's own sysetshell, the same commands as the serial method (docs/SSH-ACCESS-SERIAL.md), fed on stdin.
-SET_LINES = 'connect\nlogin Diagnose\ngetk %s\nsetk %s=0x%02x\ngetk %s\nstore\nexit\n'
+SET_LINES = 'connect\nlogin Diagnose\ngetk {0}\nsetk {0}=0x{1:02x}\ngetk {0}\nstore\nexit\n'
+READ_LINES = 'connect\nlogin Diagnose\ngetk {0}\nexit\n'
+_COMPLAINT = re.compile(r'\b(error|fail\w*|denied|refused|invalid|unknown|not (permitted|allowed|found))\b', re.I)
 
 
-def _sysetshell(nbt, value, timeout=30):
-    """Run sysetshell with the lines to set SYS_DEBUG to value and store it. Returns its whole output. Goes over a raw
-    channel, like ssh_reset, so it is not held back by run()'s safety check (which only allows the project's folders)."""
+def require_nbt(nbt):
+    """InstallError unless this is an original NBT. Only reads."""
+    system = nbt.run('uname -s', check=False)[1].decode('ascii', 'replace').strip()
+    if system != 'QNX':
+        raise InstallError('Something answered, but it is not a BMW head unit (%s).' % (system or 'no name'))
+    if nbt.run("test -x '/opt/mm/bin/NmeCmdLine' && test -d '/var/opt/hmi/data/rw'", check=False)[0] != 0:
+        raise InstallError('This is a head unit, but not an original NBT (an NBT Evo, for example). It cannot be '
+                           'used with this project.')
+
+
+def _sysetshell(nbt, lines, timeout=30):
+    """Run sysetshell with these lines. Returns its whole output. Goes over a raw channel, like ssh_reset, so it is not
+    held back by run()'s safety check (which only allows the project's folders)."""
     channel = nbt.client.get_transport().open_session(timeout=20)
     channel.settimeout(timeout)
     channel.exec_command('sysetshell')
-    channel.sendall((SET_LINES % (SYS_KEY, SYS_KEY, value, SYS_KEY)).encode('ascii'))
+    channel.sendall(lines.encode('ascii'))
     channel.shutdown_write()
     out = bytearray()
     deadline = time.monotonic() + timeout
@@ -152,29 +189,48 @@ def _sysetshell(nbt, value, timeout=30):
 
 
 def _reads_one(text):
-    """The last SYS_DEBUG value sysetshell printed (0 or 1), or None if it never did."""
-    found = re.findall(r'%s\D+0?x?0*([01])\b' % SYS_KEY, text)
-    return int(found[-1]) if found else None
+    """The last SYS_DEBUG value sysetshell printed (0 or 1), or None if it never did, or complained instead. Our own
+    "setk SYS_DEBUG=0x01" is no answer, should the head unit repeat what it is sent."""
+    text = re.sub(r'setk\s+%s\s*=\s*\w+' % SYS_KEY, '', text)
+    value = None
+    for part in text.split(SYS_KEY)[1:]:
+        found = re.match(r'(\D{0,80}?)(?:0x)?0*([01])\b', part)
+        if _COMPLAINT.search(found.group(1) if found else part):
+            value = None
+        elif found:
+            value = int(found.group(2))
+    return value
+
+
+def _store(nbt, value):
+    """Set SYS_DEBUG and store it. Returns (True when it is stored, what the head unit said). The value read before the
+    store proves nothing about it: a second sysetshell has to read it back, and the first must not have complained."""
+    said = _sysetshell(nbt, SET_LINES.format(SYS_KEY, value))
+    again = _sysetshell(nbt, READ_LINES.format(SYS_KEY))
+    good = _reads_one(said) == value and _reads_one(again) == value and not _COMPLAINT.search(said)
+    return good, '%s\n(read again:)\n%s' % (said.strip(), again.strip())
 
 
 def make_permanent(nbt, log=print):
     """Set and store SYS_DEBUG=1 so SSH stays open after the stick comes out. Returns True when the head unit confirms
     it. Raises InstallError if it could not. Run this only once you are already in over SSH (port 31 after the unlock)."""
+    require_nbt(nbt)
     log('Making SSH permanent (SYS_DEBUG=1) ...')
-    text = _sysetshell(nbt, 1)
-    if _reads_one(text) != 1:
-        raise InstallError('The head unit did not confirm SSH is permanent. It is probably still on until you reboot. '
-                           'What it said:\n' + text.strip())
+    good, said = _store(nbt, 1)
+    if not good:
+        raise InstallError('The head unit did not confirm that this is stored. Leave the stick in: without it SSH can '
+                           'close again. Try once more. What it said:\n' + said)
     log('Done. SSH stays open; after you take the stick out it answers on port 22.')
     return True
 
 
 def revert(nbt, log=print):
     """Put SYS_DEBUG back to 0 (SSH locked again at the next full power-off). Returns True when confirmed."""
+    require_nbt(nbt)
     log('Setting SSH back to locked (SYS_DEBUG=0) ...')
-    text = _sysetshell(nbt, 0)
-    if _reads_one(text) != 0:
-        raise InstallError('The head unit did not confirm the change. What it said:\n' + text.strip())
+    good, said = _store(nbt, 0)
+    if not good:
+        raise InstallError('The head unit did not confirm the change. What it said:\n' + said)
     log('Done. Clear the ISTA fault too if you want it gone for good.')
     return True
 
@@ -187,6 +243,7 @@ This app does NOT make or contain the unlock file - you bring your own (see step
      or bring one you trust. A wrong or broken file is the one thing that can brick the unit - this app
      checks the file is plausible, but cannot prove it is the right one for your car.
   2. This app copies it onto an empty FAT32 USB stick, named right, and checks it before you use it.
+     Eject the stick before you pull it out.
   3. In the car, ignition on: stick in, iDrive > Settings > Software update > Update software.
      It ends with an error on screen. That error is EXPECTED - it does not mean it failed.
   4. Restart the head unit (this app does it over the cable). A few minutes later SSH answers on port 31.
@@ -217,6 +274,7 @@ def main(argv=None):
         if not args.bin or not args.to:
             raise SystemExit('stick needs --bin <your UPDxxxxx.bin> and --to <USB stick folder>')
         print('Wrote', prepare_stick(args.bin, args.to, args.vin5))
+        print('Eject the stick before you pull it out.')
         return 0
     if args.command == 'find':
         port = ssh_port(args.host)

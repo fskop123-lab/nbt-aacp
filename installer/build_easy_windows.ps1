@@ -9,5 +9,7 @@ try {
     & $Python -m PyInstaller --noconfirm --clean --onefile --windowed --name NBT-Easy-Installer `
         --distpath dist --workpath build --specpath build "$PSScriptRoot\nbt_easy.py"
     if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed' }
+    # whoever gets the app gets the license and the notices with it (LICENSE, "Notices")
+    Copy-Item "$PSScriptRoot\..\LICENSE", "$PSScriptRoot\..\NOTICE.md" dist
     Get-Item dist\NBT-Easy-Installer.exe | Select-Object Name, Length
 } finally { Pop-Location }

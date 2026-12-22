@@ -34,6 +34,11 @@ jobs:
           python installer/test_nbt_easy.py
           python installer/test_nbt_ssh_unlock.py
 
+      - name: Tests of the window (no car)
+        shell: bash
+        timeout-minutes: 10
+        run: python installer/test_nbt_easy_window.py
+
       - name: Build the Windows .exe
         shell: pwsh
         run: ./installer/build_easy_windows.ps1 -Python (Get-Command python).Source
@@ -42,7 +47,10 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: NBT-Easy-Installer-exe-${{ github.run_number }}
-          path: installer/dist/NBT-Easy-Installer.exe
+          path: |
+            installer/dist/NBT-Easy-Installer.exe
+            installer/dist/LICENSE
+            installer/dist/NOTICE.md
           if-no-files-found: error
 
       - name: Package the Python version (any OS)
@@ -51,7 +59,7 @@ jobs:
           name="NBT-Easy-Installer-python"
           mkdir -p "release/$name"
           cp installer/nbt_easy.py installer/nbt_aa_installer.py installer/nbt_ssh_unlock.py \
-             installer/requirements.txt installer/README.md "release/$name/"
+             installer/requirements.txt installer/README.md LICENSE NOTICE.md "release/$name/"
           (cd release && python -m zipfile -c "$name.zip" "$name")
 
       - name: Upload the Python version

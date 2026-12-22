@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -191,8 +192,8 @@ class FakeCar(paramiko.ServerInterface):
         shutil.rmtree(self.root, ignore_errors=True)
 
 
-def made_up_release(cache, tag, boot):
-    """A small release as make_payload.py lays it out, as the bytes of its -python.zip."""
+def made_up_release(cache, tag, boot, script=None):
+    """A small release as make_payload.py lays it out, as the bytes of its -python.zip. script: the installer in it."""
     rt = '{slot}/'
     files = {'slot/libNbtAndroidAutoMain.so': (rt + easy.MAIN_PLUGIN, tag.encode() * 50, '755'),
              'slot/boot.sh': (rt + 'boot.sh', boot.encode(), '755'),
@@ -202,7 +203,7 @@ def made_up_release(cache, tag, boot):
         {'source': s, 'target': t, 'mode': m, 'sha256': hashlib.sha256(d).hexdigest()} for s, (t, d, m) in files.items()]}
     data = io.BytesIO()
     with zipfile.ZipFile(data, 'w') as archive:
-        archive.writestr('Installer/nbt_aa_installer.py', 'raise SystemExit("must never run")')
+        archive.writestr('Installer/nbt_aa_installer.py', script or Path(engine.__file__).read_bytes())
         archive.writestr('Installer/payload/manifest.json', json.dumps(manifest))
         for source, (_, content, _) in files.items():
             archive.writestr('Installer/payload/' + source, content)
@@ -259,11 +260,47 @@ def test_download():
     check(fails(lambda: easy.use_release(two), 'damaged'), 'download: a damaged file is noticed')
     easy.get_latest(quiet, cache=cache, fetch=github('v2026.1.2.10-bbbb', data))
     check((two / 'payload/slot/boot.sh').read_text() == BOOT_NEW, 'download: and downloaded again')
+    (two / 'payload/slot/boot.sh').unlink()
+    check(fails(lambda: easy.use_release(two), 'damaged'), 'download: a file that is gone is noticed')
+    check(easy.get_latest(quiet, cache=cache, fetch=offline)[1] == '2026.1.2.9-aaaa', 'download: offline skips a damaged one')
+    again = lambda url, progress=None: github('v2026.1.2.10-bbbb', data)(easy.LATEST if url == easy.TAGGED + 'v2026.1.2.10-bbbb' else url)
+    check(easy.get_tagged('v2026.1.2.10-bbbb', quiet, cache=cache, fetch=again)[0] == two and easy.use_release(two),
+          'download: that same one can be had again')
     evil = io.BytesIO()
     with zipfile.ZipFile(evil, 'w') as archive:
         archive.writestr('x/payload/../../../evil.txt', 'x')
     check(fails(lambda: easy.unpack(evil.getvalue(), cache / 'v0'), 'bad name'), 'download: a zip that writes elsewhere is refused')
     return cache
+
+
+def test_installer_known():
+    """The release's own installer: is it one this app knows how to stand in for?"""
+    own = hashlib.sha256(Path(engine.__file__).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+    check(own == easy.INSTALLERS[0], 'installer: ours is the first in INSTALLERS (after an update from valinet: add it)')
+    cache = Path(tempfile.mkdtemp(prefix='easy-newer-'))
+    for name, script, newer in (('ours', None, False), ('with Windows line ends', Path(engine.__file__).read_bytes().replace(
+            b'\r\n', b'\n').replace(b'\n', b'\r\n'), False), ('a new one', 'raise SystemExit("must never run")', True)):
+        easy.unpack(made_up_release(cache, 'v2026.12.20.1-aaaa', BOOT_OLD, script), cache / 'v2026.12.20.1-aaaa')
+        check(easy.newer_installer(cache / 'v2026.12.20.1-aaaa') == newer, 'installer: %s is %s' % (name, 'not known' if newer else 'known'))
+
+
+def test_internet():
+    def answer(what):
+        def fetch(url, progress=None):
+            if isinstance(what, Exception):
+                raise what
+            return what
+        return fetch
+    empty = Path(tempfile.mkdtemp(prefix='easy-none-'))
+    for name, what, part in (
+            ('a GitHub limit', urllib.error.HTTPError('x', 403, 'rate limit', {}, None), 'too many requests'),
+            ('GitHub being down', urllib.error.HTTPError('x', 502, 'bad gateway', {}, None), 'error (502)'),
+            ('a Wi-Fi login page', b'<html>sign in</html>', 'sign in there first'),
+            ('a Wi-Fi in between', urllib.error.URLError(ssl.SSLCertVerificationError('self signed')), 'sign in there first'),
+            ('no internet', urllib.error.URLError('unreachable'), 'no internet')):
+        check(all(fails(call, part) for call in (
+            lambda: easy.get_latest(quiet, cache=empty, fetch=answer(what)), lambda: easy.list_releases(answer(what)),
+            lambda: easy.get_tagged('v1', quiet, cache=empty, fetch=answer(what)))), 'internet: %s is explained' % name)
 
 
 def test_older():
@@ -426,6 +463,8 @@ if __name__ == '__main__':
         test_real(Path(sys.argv[sys.argv.index('--real') + 1]))
     else:
         releases = test_download()
+        test_installer_known()
+        test_internet()
         test_older()
         test_car(releases)
         test_not_coded(releases)

@@ -8,13 +8,15 @@
 
 and under them: cluster / HUD options, back to the previous version, logs, uninstall.
 
-Everything that touches the car goes through nbt_aa_installer.Nbt.run / put and so through its safety check: nothing
-outside the project's two folders is ever changed. The password is only kept in the window while it is open. It cannot
-unlock SSH or code the car: both have to be done once before (installer/README.md).
+The install goes through nbt_aa_installer.Nbt.run / put and so through its safety check: nothing outside the project's
+two folders is changed. One thing is not part of the install and does change something else: "Unlock SSH (first time)"
+stores the head unit's own SYS_DEBUG setting (nbt_ssh_unlock.py). The password is only kept in the window while it is
+open. It cannot make the unlock file or code the car (installer/README.md).
 
 Licence: as installer/nbt_aa_installer.py (LICENSE, NOTICE.md): free, noncommercial.
 """
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -22,6 +24,7 @@ import queue
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -38,11 +41,25 @@ from nbt_aa_installer import RT_DIR, SLOT_FILE, SLOT_INFO, SLOT_MARK, SLOT_PROVE
 TITLE = 'NBT Easy Installer'
 LATEST = 'https://api.github.com/repos/valinet/nbt-aacp/releases/latest'
 RELEASES = 'https://api.github.com/repos/valinet/nbt-aacp/releases?per_page=100'
+TAGGED = 'https://api.github.com/repos/valinet/nbt-aacp/releases/tags/'
 OLDEST = (2026, 12, 8)                 # releases before that are packed another way: use_release() refuses them
 DOWNLOADS = 'https://github.com/valinet/nbt-aacp/releases/download/'
 MAX_DOWNLOAD = 100 * 1024 * 1024
 PORTS = (22, 31)                       # 31: SSH unlocked with a USB file made by HU Tool (README, Requirements)
 MAIN_PLUGIN = 'libNbtAndroidAutoMain.so'
+
+# valinet's nbt_aa_installer.py as it came with the releases since OLDEST (SHA-256 with \n line ends, newest first; the
+# first is the copy this app uses, test_nbt_easy.py checks that). A release that comes with one not listed here may need
+# installing in a way this app does not know: it says so. After an update from valinet: add the new one at the top.
+INSTALLERS = (
+    '0fd6eac69e8cfe1ff79e9c603b557a082817881dc6d0c05dadc001b196883923',     # 2026-12-13
+    '8288bb967c8fa48a3fb1d330492ed1de23afa5c2354e537a309c1927d84b0480',     # 2026-12-12
+    'b165458bc59e83f14232c6c8e6e57fa574ac9c0402335e5e9e0fdd5bb23f0728',     # 2026-12-12
+    '08c3ae0a16771c525d45ae925efd4120405875eef6723968c1edf913c779bcbb',     # 2026-12-11
+    '48e66c803f5be495936bb9a53b11acc8ba784d11557487ae9eb9f5906e3359b4',     # 2026-12-11
+    'bab956224040ef5d456f6e501872708e5df536bdd565edb420ab342e13920297',     # 2026-12-08
+)
+INSTALLER_MARK = 'installer.sha256'     # next to a release's payload/: which one it came with
 
 # Files boot.sh looks for in the package folder. Only the ones the installed version's boot.sh names are offered.
 OPTIONS = [
@@ -72,6 +89,15 @@ NEEDS = [
 ]
 
 
+LICENSE = ('Free for noncommercial use, under the PolyForm Noncommercial License 1.0.0:\n'
+           'https://polyformproject.org/licenses/noncommercial/1.0.0\n\n'
+           'Required Notice: Copyright (c) 2026 the NBT Android Auto contributors\n\n'
+           'Required Notice: Copyright (c) 2026 nanaisu - NBT-AAD\n'
+           '(https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)\n\n'
+           'This window is an unofficial front end. The car software and the installer in it are by valinet and '
+           'contributors: https://github.com/valinet/nbt-aacp\n\n'
+           'The full license and all other credits are in LICENSE and NOTICE.md, next to this app and in that project.')
+
 NOT_LOADED = ('The files are on the head unit, but iDrive did not load them. Most likely REMOTE_HMI and TERMINAL_UI are '
               'not active in the coding: see "What do I need?". Turn them on, then restart iDrive.')
 
@@ -81,6 +107,33 @@ NOT_LOADED = ('The files are on the head unit, but iDrive did not load them. Mos
 def cache_dir():
     base = os.environ.get('LOCALAPPDATA') if sys.platform == 'win32' else os.environ.get('XDG_CACHE_HOME')
     return Path(base or Path.home() / '.cache') / 'nbt-easy-installer'
+
+
+class Damaged(InstallError):
+    """A download that is here, but not in one piece any more."""
+
+
+TROUBLE = (OSError, ValueError, http.client.HTTPException)      # what asking GitHub can end in (URLError is an OSError)
+
+
+def why(exc):
+    """What went wrong with the internet, in words that help."""
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in (403, 429):
+            return 'GitHub has had too many requests from this network. Wait up to an hour, or use another network'
+        return 'GitHub answered with an error (%d). Try again later' % exc.code
+    if isinstance(exc, (ValueError, ssl.SSLError)) or isinstance(getattr(exc, 'reason', None), ssl.SSLError):
+        return ('No safe connection to GitHub. On hotel or guest Wi-Fi: open a web browser and sign in there first. Also '
+                'check the date of this computer')
+    return 'No internet (%s)' % getattr(exc, 'reason', exc)
+
+
+def ask_github(url, fetch):
+    """GitHub's answer, a dict or a list."""
+    answer = json.loads(fetch(url).decode('utf-8'))
+    if not isinstance(answer, (dict, list)):
+        raise ValueError('not an answer from GitHub')
+    return answer
 
 
 def fetch(url, progress=None):
@@ -110,29 +163,45 @@ def version_key(name):
 def downloaded(cache=None):
     """The releases already on this computer, newest first."""
     cache = Path(cache or cache_dir())
-    found = [p for p in cache.glob('v*') if (p / 'payload' / 'manifest.json').is_file()]
+    found = [p for p in cache.glob('v*')
+             if (p / 'payload' / 'manifest.json').is_file() and p.suffix != '.part']      # .part: an unpacking cut short
     return sorted(found, key=lambda p: version_key(p.name), reverse=True)
 
 
 def use_release(folder):
     """Point the engine at a downloaded release and check every file of it. Returns its version."""
     engine.payload_dir = lambda: Path(folder) / 'payload'
-    manifest = engine.load_manifest()
+    try:
+        manifest = engine.load_manifest()
+    except (InstallError, OSError, ValueError, KeyError, TypeError) as exc:
+        what = 'missing: %s' % os.path.basename(exc.filename) if getattr(exc, 'filename', None) else str(exc)
+        raise Damaged('The download of %s is damaged. An antivirus program can do that.\nNext: get it again. (%s)' % (
+            Path(folder).name.lstrip('v'), what))
     if manifest.get('layout') != 'slots':
         raise InstallError('This release is packed in a way this app does not know. Get a newer NBT Easy Installer, '
                            'or use the official installer.')
     return manifest.get('version', Path(folder).name)
 
 
+def newer_installer(folder):
+    """True when this release came with an installer this app has never seen."""
+    try:
+        return (Path(folder) / INSTALLER_MARK).read_text().strip() not in INSTALLERS
+    except OSError:
+        return False                    # downloaded by an earlier version of this app: not known
+
+
 def unpack(data, folder):
     """The payload/ folder of the release's -python.zip into folder. The scripts in the zip are left out: only this
-    app's own copy of the installer runs."""
-    folder = Path(folder)
+    app's own copy of the installer runs. Which one was in there is written down for newer_installer()."""
+    folder, mark = Path(folder), 'none'
     part = folder.with_name(folder.name + '.part')
     shutil.rmtree(part, ignore_errors=True)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for info in archive.infolist():
             parts = PurePosixPath(info.filename.replace('\\', '/')).parts
+            if not info.is_dir() and 'payload' not in parts and parts[-1:] == ('nbt_aa_installer.py',):
+                mark = hashlib.sha256(archive.read(info).replace(b'\r\n', b'\n')).hexdigest()
             if info.is_dir() or 'payload' not in parts:
                 continue
             inside = parts[parts.index('payload'):]
@@ -143,6 +212,7 @@ def unpack(data, folder):
             target.write_bytes(archive.read(info))
     if not (part / 'payload' / 'manifest.json').is_file():
         raise InstallError('The download has no install files in it.')
+    (part / INSTALLER_MARK).write_text(mark + '\n')
     shutil.rmtree(folder, ignore_errors=True)
     os.replace(part, folder)
 
@@ -151,22 +221,35 @@ def get_latest(log, progress=None, cache=None, fetch=fetch):
     """Download the newest official release unless it is here already. Returns (folder, version, note)."""
     cache = Path(cache or cache_dir())
     try:
-        release = json.loads(fetch(LATEST).decode('utf-8'))
-    except (urllib.error.URLError, OSError) as exc:
-        have = downloaded(cache)
-        if not have:
-            raise InstallError('No internet, and no version has been downloaded yet. Do step 1 once at home. (%s)' % exc)
-        log('No internet (%s): using the version already here' % exc)
-        return have[0], use_release(have[0]), 'no internet, using the one already downloaded'
+        release = ask_github(LATEST, fetch)
+    except TROUBLE as exc:
+        for folder in downloaded(cache):
+            try:
+                version = use_release(folder)
+            except InstallError as damaged:
+                log(str(damaged))
+                continue
+            log('%s: using the version already here' % why(exc))
+            return folder, version, 'GitHub cannot be reached, using the one already here'
+        raise InstallError('%s. No version has been downloaded yet: do step 1 once at home.' % why(exc))
+    return get_release(release, log, progress, cache, fetch)
+
+
+def get_tagged(tag, log, progress=None, cache=None, fetch=fetch):
+    """Like get_latest, for the release with this tag."""
+    try:
+        release = ask_github(TAGGED + tag, fetch)
+    except TROUBLE as exc:
+        raise InstallError('%s.' % why(exc))
     return get_release(release, log, progress, cache, fetch)
 
 
 def list_releases(fetch=fetch):
     """The official releases this app can install, newest first, as GitHub describes them."""
     try:
-        found = json.loads(fetch(RELEASES).decode('utf-8'))
-    except (urllib.error.URLError, OSError) as exc:
-        raise InstallError('The list of versions could not be loaded. It needs internet. (%s)' % exc)
+        found = ask_github(RELEASES, fetch)
+    except TROUBLE as exc:
+        raise InstallError('The list of versions could not be loaded, it needs internet. %s.' % why(exc))
     usable = [r for r in found if re.fullmatch(r'v[0-9A-Za-z.\-]+', str(r.get('tag_name', '')))
               and version_key(r['tag_name']) >= OLDEST and not r.get('draft')
               and any(str(a.get('name', '')).endswith('-python.zip') for a in r.get('assets', []))]
@@ -180,7 +263,7 @@ def get_release(release, log, progress=None, cache=None, fetch=fetch):
     if not re.fullmatch(r'v[0-9A-Za-z.\-]+', tag):
         raise InstallError('GitHub answered with a release name this app does not understand: %r' % tag)
     folder = cache / tag
-    if (folder / 'payload' / 'manifest.json').is_file():
+    if (folder / 'payload' / 'manifest.json').is_file() and (folder / INSTALLER_MARK).is_file():
         try:
             return folder, use_release(folder), 'already the newest'
         except InstallError as exc:
@@ -190,12 +273,15 @@ def get_release(release, log, progress=None, cache=None, fetch=fetch):
         raise InstallError('This release has no package this app can use.')
     name = asset['name']
     sums = {}
-    for line in fetch(DOWNLOADS + tag + '/SHA256SUMS.txt').decode('utf-8', 'replace').splitlines():
-        words = line.split()
-        if len(words) >= 2:
-            sums[words[-1].lstrip('*')] = words[0].lower()
-    log('Downloading %s' % name)
-    data = fetch(DOWNLOADS + tag + '/' + name, progress)
+    try:
+        for line in fetch(DOWNLOADS + tag + '/SHA256SUMS.txt').decode('utf-8', 'replace').splitlines():
+            words = line.split()
+            if len(words) >= 2:
+                sums[words[-1].lstrip('*')] = words[0].lower()
+        log('Downloading %s' % name)
+        data = fetch(DOWNLOADS + tag + '/' + name, progress)
+    except TROUBLE as exc:
+        raise InstallError('The download failed. %s.' % why(exc))
     digest = hashlib.sha256(data).hexdigest()
     wanted = {sums.get(name), str(asset.get('digest') or 'sha256:' + digest).split(':')[-1].lower()}
     if wanted != {digest}:
@@ -261,12 +347,7 @@ def find_car(log, hosts=None, ports=PORTS):
 
 def read_car(nbt):
     """What is on the head unit. Only reads."""
-    system = nbt.run('uname -s', check=False)[1].decode('ascii', 'replace').strip()
-    if system != 'QNX':
-        raise InstallError('Something answered, but it is not a BMW head unit (%s).' % (system or 'no name'))
-    if nbt.run("test -x '/opt/mm/bin/NmeCmdLine' && test -d '/var/opt/hmi/data/rw'", check=False)[0] != 0:
-        raise InstallError('This is a head unit, but not an original NBT (an NBT Evo, for example). It cannot be '
-                           'used with this project.')
+    unlock.require_nbt(nbt)
     running, selected = engine.slot_state(nbt)
     versions = {}
     for slot in 'ab':
@@ -551,9 +632,9 @@ def dark_title(window):
 BOLD = re.compile('|'.join((
     'iDrive is still starting', 'SSH was never unlocked', 'wait a minute', 'ENET cable in', 'Ignition on',
     '(?:leave the )?ignition on', r'Next: [^\n]+', r'ts&SK412', 'FAT32', 'It ends with an error', '[Ll]eave the stick in',
-    'can brick the unit', r'HU Tool(?: \([^)\n]+\))?', 'Settings > Software update > Update software',
-    'Wait a few minutes', 'wait 30-40 minutes', 'Take the stick out', 'Take it to the car', 'Serial port', 'FeatureInstaller',
-    'OBD / ENET cable', 'The stick is ready', 'Only one version is on the car',
+    'can brick the unit', 'Eject (?:it first|the stick)', r'HU Tool(?: \([^)\n]+\))?', 'Settings > Software update > Update software',
+    'Wait a few minutes', 'wait 30-40 minutes', 'Take the stick out', 'Serial port', 'FeatureInstaller',
+    'OBD / ENET cable', 'get a newer NBT Easy Installer first', 'The stick is ready', 'Only one version is on the car',
     'VPN off', 'REMOTE_HMI and TERMINAL_UI', 'do not lock the car', 'Leave the cable in', 'type its password',
     'hold BACK', 'Hold the power button', 'Now restart iDrive', 'Restart iDrive', 'needs internet', 'No internet',
     'wrong user or password', r'\b20\d\d\.\d+\.\d+[\w.+-]*\w', r'"[^"\n]+"')))
@@ -670,7 +751,8 @@ class Unlock:
          '- Only use a file you trust. A wrong one can brick the unit, and this app cannot tell if it is the right one '
          'for your car.'),
         ('Stick', 'Put it on a USB stick',
-         'Use an empty stick, formatted as FAT32. This app copies the file, names it right and checks the copy.'),
+         'Use an empty stick, formatted as FAT32. This app copies the file, names it right and checks the copy.\n'
+         '- Eject the stick before you pull it out: a half-written file can brick the unit.'),
         ('Update', 'Run it in the car',
          '- Ignition on, stick in.\n'
          '- iDrive: Settings > Software update > Update software.\n'
@@ -896,7 +978,7 @@ class Unlock:
 
         def done(written):
             self.written = written
-            self.show(2, 'The stick is ready (%s). Take it to the car.\n%s' % (
+            self.show(2, 'The stick is ready (%s). Eject it first, then take it to the car.\n%s' % (
                 os.path.basename(str(written)), self.PAGES[2][2]))
         self.run('Writing the stick', 'Copying the file and checking the copy.',
                  lambda: unlock.prepare_stick(source, stick, digits), done, 'Stick not ready')
@@ -939,8 +1021,9 @@ class Unlock:
             finally:
                 nbt.close()
         self.run('Keeping SSH open', 'Storing the setting on the head unit. Leave the cable in.', job,
-                 lambda _: self.finish('SSH stays open', 'Done, you never have to do this again.\n- Take the stick out.\n'
-                                                         '- Next: connect, then install.'), 'Not stored')
+                 lambda _: self.finish('SSH stays open', 'The head unit confirmed that it is stored.\n- Take the stick out.\n'
+                                                         '- Next: connect, then install.\n- Keep the stick until '
+                                                         'you have connected once after a restart.'), 'Not stored')
 
     def connect(self):
         if self.app.busy:
@@ -973,6 +1056,8 @@ class App:
         self.px, self.fonts, self.images = px, fonts, _ = set_style(root, ttk)
         self.online = None          # the releases on GitHub, once the list was asked for
         self.failed = None          # the step that went wrong last
+        self.broken = None          # the tag of a damaged download: step 1 then gets that one again
+        self.went_back = False      # the user went back to an older version: do not push the newer one
         self.picked = False         # the version was chosen by hand: then also an older one is the next step
         self.unlocking = self.needs = None      # those windows, while open
         self.opened = False         # the details were opened by an error, not by hand
@@ -1087,15 +1172,19 @@ class App:
         self.set_status(1, 'ENET cable in, ignition on. Type the password, then click.')
         self.set_status(2, 'Newest version, or choose another one here.')
         self.set_status(3, 'After an install, or any time you want.')
-        have = downloaded()
+        have, damaged = downloaded(), None
         if have:
             try:
                 self.release = (have[0], use_release(have[0]))
                 self.set_status(0, 'Ready: %s. Click to look for a newer one.' % self.release[1])
+            except Damaged as exc:
+                damaged = exc
             except InstallError as exc:
                 self.write(str(exc))
         self.refresh()
         self.show_next()
+        if damaged:
+            self.need_again(have[0], damaged)
         if not have:
             self.message.configure(text='You can do this at home, it only needs internet. New here? Read "What do I '
                                         'need?" first.')
@@ -1154,7 +1243,7 @@ class App:
     def then(self):
         """The line that says what comes next, for after a step."""
         step = self.next_step()
-        return ('You have this version already. Nothing left to do.' if step is None else
+        return ('Nothing left to do.' if step is None else
                 ('Next: get the newest version.', 'Next: plug the ENET cable into the car and connect.',
                  'Next: install %s.' % (self.release[1] if self.release else ''), 'Next: restart iDrive.')[step])
 
@@ -1173,8 +1262,12 @@ class App:
         self.toggle.configure(text='Hide details' if on else 'Show details')
 
     def copy_details(self):
+        text = self.output.get('1.0', 'end').strip() + '\n'
+        home = str(Path.home())                 # people post this: without the name of their account
+        if len(home) > 3:
+            text = re.sub(re.escape(home), '~', text, flags=re.IGNORECASE)
         self.root.clipboard_clear()
-        self.root.clipboard_append(self.output.get('1.0', 'end').strip() + '\n')
+        self.root.clipboard_append(text)
         self.copy.configure(text='Copied')
 
     def write(self, text):
@@ -1247,7 +1340,7 @@ class App:
     def up_to_date(self):
         """The car has the version chosen here; or a newer one, unless this one was chosen by hand."""
         there = self.car['versions'].get(self.car['selected']) if self.car and self.release else None
-        if not there or there == self.release[1]:
+        if not there or there == self.release[1] or self.went_back:
             return bool(there)
         return not self.picked and version_key(there) >= version_key(self.release[1])
 
@@ -1286,6 +1379,9 @@ class App:
         else:
             try:
                 self.picked_version((what, use_release(what)))
+            except Damaged as exc:
+                self.picked = True
+                self.need_again(what, exc)
             except InstallError as exc:
                 if self.release:
                     use_release(self.release[0])        # back to the one before
@@ -1294,10 +1390,12 @@ class App:
 
     def picked_version(self, result):
         self.release, self.picked, self.failed = result[:2], True, None
+        self.broken, self.went_back = None, False
         self.set_status(0, 'Ready: %s. Click to look for a newer one.' % self.release[1])
         self.set_status(2, 'Ready to install %s.' % self.release[1])
         self.refresh()
         self.show_next()
+        self.message.configure(text=self.full[2] + self.too_new())
 
     def load_versions(self):
         def done(releases):
@@ -1323,6 +1421,19 @@ class App:
         if step == 1 and not self.password.get():
             self.rows[1]['entry'].focus_set()
 
+    def need_again(self, folder, why):
+        """This download is damaged: step 1 gets the same one again."""
+        self.write('Error: %s' % why)
+        self.release, self.broken, self.failed = None, Path(folder).name, 0
+        self.set_status(0, str(why))
+        self.refresh()
+        self.show_state('Download damaged', 'bad', step=0)
+
+    def too_new(self):
+        """A line for the message when the chosen version came with an installer this app does not know, or ''."""
+        return ('\nThis version is newer than this app: get a newer NBT Easy Installer first.'
+                if self.release and newer_installer(self.release[0]) else '')
+
     def lacks_version(self, text):
         """True, and said so, when an action on the installed version has none: not connected, or nothing installed."""
         if not self.car:
@@ -1337,7 +1448,7 @@ class App:
                 self.events.get()()
             self.link.tick()
         finally:                    # whatever went wrong in one of them: without this the window would hang for good
-            self.root.after(40, self.pump)
+            self.next_pump = self.root.after(40, self.pump)
 
     # --- the other windows
     def popup(self, title):
@@ -1397,6 +1508,7 @@ class App:
     def close(self):
         if not self.busy or self.ask('Still working', 'Closing now stops it half way. Better wait until it is done.',
                                      'Close anyway', careful=True):
+            self.root.after_cancel(self.next_pump)
             self.root.destroy()
 
     def work(self, step, job, done=None, titles=None):
@@ -1529,19 +1641,35 @@ class App:
                     text(more, 'base', 'soft').grid(row=row + 1, column=1, sticky='w')
                 self.tk.Frame(page, background=UI['page'], height=px(6)).grid(row=row + 2, column=1)
                 row += 3
+        self.ttk.Button(page, text='License and credits', style='Page.TButton', command=self.show_license).grid(
+            row=row, column=1, sticky='w')
         self.ttk.Button(page, text='Close', style='Page.TButton', command=window.destroy).grid(
             row=row, column=1, sticky='e')
         self.place(window)
 
+    def show_license(self):
+        window, px = self.popup('License and credits'), self.px
+        page = self.tk.Frame(window, background=UI['page'], padx=px(28), pady=px(22))
+        page.pack()
+        self.tk.Label(page, text=LICENSE, font=self.fonts['base'], background=UI['page'], foreground=UI['soft'],
+                      wraplength=px(500), justify='left', anchor='w', padx=0).pack(fill='x', pady=(0, px(14)))
+        self.ttk.Button(page, text='Close', style='Page.TButton', command=window.destroy).pack(side='right')
+        self.place(window)
+
     def do_download(self):
+        again = self.broken
+
         def done(result):
-            self.release, self.picked = result[:2], False
-            self.set_status(0, 'Ready: %s (%s)' % (result[1], result[2]))
+            self.release, self.broken = result[:2], None
+            if not again:                       # else it is the one chosen before
+                self.picked = self.went_back = False
+            self.set_status(0, 'Ready: %s (%s)' % (result[1], 'downloaded again' if again else result[2]))
             if self.car:
                 self.set_status(2, 'Ready to install.')
-            self.message.configure(text='%s is on this laptop.\n%s' % (result[1], self.then()))
-        self.set_status(0, 'Looking for the newest version ...')
-        self.work(0, lambda: get_latest(self.log, self.progress), done)
+            self.message.configure(text='%s is on this laptop.\n%s%s' % (result[1], self.then(), self.too_new()))
+        self.set_status(0, 'Getting %s again ...' % again.lstrip('v') if again else 'Looking for the newest version ...')
+        self.work(0, (lambda: get_tagged(again, self.log, self.progress)) if again else
+                  (lambda: get_latest(self.log, self.progress)), done)
 
     def do_connect(self):
         if self.busy:           # Enter in the password box while a job runs: it still needs the login
@@ -1558,7 +1686,7 @@ class App:
             try:
                 nbt = engine.Nbt(host, port, 'root', password=password, log=self.log)
             except InstallError as exc:
-                if 'Login failed' in str(exc):
+                if 'Login failed' in str(exc) or 'Anmeldung' in str(exc):
                     raise InstallError('%s\nOften it is ts&SK412.' % exc)
                 raise
             try:
@@ -1581,11 +1709,23 @@ class App:
         if not self.car:
             self.need(1, 'Connect to your car first, then install. ENET cable in, ignition on, password typed.')
             return
-        again = self.release[1] in self.car['versions'].values()
-        if not self.ask('Install %s%s?' % (self.release[1], ' again' if again else ''),
+        try:
+            use_release(self.release[0])        # still in one piece, and the one the engine installs
+        except Damaged as exc:
+            self.need_again(self.release[0], exc)
+            return
+        car, version = self.car, self.release[1]
+        again, new = version in car['versions'].values(), newer_installer(self.release[0])
+        waiting = car['versions'].get(car['selected']) if car['running'] not in (None, car['selected']) else None
+        if not self.ask('Install %s%s?' % (version, ' again' if again else ''),
                         '- Battery charged, ignition on.\n'
                         '- This is an original NBT (the map name has NEXT in it).\n'
-                        '- You accept that this is experimental and at your own risk.', 'Install'):
+                        '- You accept that this is experimental and at your own risk.' + (
+                            '\n- It replaces %s, which is waiting for a restart.' % waiting
+                            if waiting and waiting != version else '') + (
+                            '\n\nThis version is newer than this app, which may not install it right. Safer: cancel and '
+                            'get a newer NBT Easy Installer, or use valinet\'s own installer.' if new else ''),
+                        'Install anyway' if new else 'Install', careful=new):
             return
         total = len(engine.load_manifest()['files'])
         count = [0]
@@ -1599,6 +1739,7 @@ class App:
 
         def done(result):
             self.bar.configure(value=1.0)
+            self.went_back = False
             self.set_status(1, describe(self.car))
             self.set_status(2, 'Done. The old version is still there if you want it back.'
                             if previous_slot(self.car) else 'Done.')
@@ -1713,8 +1854,12 @@ class App:
             return
         if self.ask('Go back to %s?' % self.car['versions'][slot],
                     'The version you have now stays on the head unit too.', 'Go back'):
-            self.work(3, self.with_car(lambda nbt: go_back(nbt, self.log)),
-                      lambda version: self.set_status(3, 'Restart iDrive to go back to %s.' % version),
+            def done(version):
+                self.went_back = True
+                self.set_status(1, describe(self.car))
+                self.set_status(2, 'You went back. Install the newer one again whenever you like.')
+                self.set_status(3, 'Restart iDrive to go back to %s.' % version)
+            self.work(3, self.with_car(lambda nbt: go_back(nbt, self.log)), done,
                       ('Going back', 'Ready to go back', 'Not changed'))
 
     def do_logs(self):

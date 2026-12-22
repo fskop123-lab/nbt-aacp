@@ -98,14 +98,21 @@ the third installs from the terminal (`--slot a` / `--slot b` the slot);
 
 `nbt_easy.py` is an unofficial, simpler front end for people who just want CarPlay without the command line. One window,
 four steps — **Download** (gets valinet's newest official release from GitHub and checks its SHA-256), **Connect**,
-**Install**, **Restart** — plus cluster/HUD options, back to the previous version, Save logs and Uninstall. Everything
-that touches the car still goes through `nbt_aa_installer.py` and its safety check, so nothing outside the project's two
-folders is ever changed. It builds no car software itself and bundles no payload; it downloads the official release.
+**Install**, **Restart** — plus cluster/HUD options, back to the previous version, Save logs and Uninstall. All of these
+go through `nbt_aa_installer.py` and its safety check, so they change nothing outside the project's two folders. The one
+exception is separate: **Unlock SSH (first time)**, below, stores a setting of the head unit itself. The app builds no car
+software and bundles no payload; it downloads the official release.
+
+It installs with its own copy of `nbt_aa_installer.py`, never with the one in the download. When a release comes with a
+version of that file the app does not know (`INSTALLERS` in `nbt_easy.py`), it says so and asks before it installs. After
+merging a new `nbt_aa_installer.py` from valinet, add its hash there; `test_nbt_easy.py` fails until you do.
 
 Run it: `pip install "paramiko>=3.4,<4"` then `python nbt_easy.py`. A ready-to-run Windows `.exe` and a Python zip are
 built by the **easy-installer** GitHub Action (`.github/workflows/easy-installer.yml`) and attached to each run as
 artifacts — no QNX toolchain or secrets needed, so it runs on a fork. To build locally: `installer/build_easy_windows.ps1`
-(Windows `.exe`) or `installer/build_easy_mac.sh` (macOS app).
+(Windows `.exe`) or `installer/build_easy_mac.sh` (macOS app). Pass on `LICENSE` and `NOTICE.md` with the app: the license
+asks for it. Tests, without a car: `test_nbt_easy.py`, `test_nbt_ssh_unlock.py` and `test_nbt_easy_window.py` (this one
+opens the real window and clicks through it).
 
 ### Unlock SSH (first time, one button)
 
@@ -117,13 +124,16 @@ documented no-open-unit USB method (as deathwalker80/nbt-companion-classic and o
    or bring one you trust. **This app does not make or contain that file; you bring your own.** A wrong or broken `.bin`
    is the main brick risk, so the app sanity-checks it (size, and that it is a binary unlock file, not a photo, an
    archive or a renamed `.bin.txt`) before it ever reaches the car — but it cannot prove a file is the *right* one.
-2. The app copies it onto an empty FAT32 stick, named `UPD` + 5 digits, and reads it back.
+2. The app copies it onto an empty FAT32 stick, named `UPD` + 5 digits, and reads it back. Eject the stick before you
+   pull it out: a half-written file is a broken one.
 3. In the car: stick in, `Settings > Software update > Update software`. It ends with an error — that is expected.
 4. The app restarts the head unit over the ENET cable (this works with no SSH yet). A few minutes later SSH answers on
    port 31. If it does not, leave the stick in with ignition on, wait 30–40 min undisturbed, then **Find SSH** again.
 5. The app runs the head unit's own `sysetshell` to set and store `SYS_DEBUG=0x01` (the same key the serial method sets,
    see [../docs/SSH-ACCESS-SERIAL.md](../docs/SSH-ACCESS-SERIAL.md)), so SSH stays open (then on port 22) after the stick
-   comes out. Step 5 only keeps open an SSH that step 4 opened; it unlocks nothing by itself.
+   comes out. It then starts `sysetshell` again and reads the value back; without that it does not call it done. Keep the
+   stick until you have connected once after a restart. Step 5 only keeps open an SSH that step 4 opened; it unlocks
+   nothing by itself.
 
 Afterwards BMW diagnostics (ISTA) logs a harmless "accessed without authorisation" fault; it is reversible. The
 command-line form is `python nbt_ssh_unlock.py steps` (and `stick`, `find`, `permanent`, `revert`).
