@@ -5,6 +5,7 @@ in for the head unit's file system, and restarts as aa_loader.c does: /fs/ram3 e
 "proven" after a while. With --real <release folder> the install runs with a downloaded release instead of a made-up one.
 """
 import hashlib
+import http.server
 import io
 import json
 import logging
@@ -71,6 +72,7 @@ class FakeCar(paramiko.ServerInterface):
         self.prove_after, self.system, self.coded = prove_after, system, coded
         self.crash = set()            # slots whose start goes wrong
         self.sent, self.boots = [], 0
+        self.cut = None               # words of a command at which the cable comes out; put_back() ends that
         for folder in ('var/opt/hmi/data/rw/Plugins', 'opt/mm/lib/cinemo', 'opt/mm/bin', 'opt/sys/lib'):
             (self.root / folder).mkdir(parents=True)
         if not evo:
@@ -153,7 +155,14 @@ class FakeCar(paramiko.ServerInterface):
         threading.Thread(target=self.run, args=(channel, command.decode()), daemon=True).start()
         return True
 
+    def put_back(self):
+        self.cut, self.down = None, False
+
     def run(self, channel, command):
+        if self.cut and self.cut in command:
+            self.down = True
+            channel.get_transport().close()
+            return
         self.sent.append(command)
         if is_reset(command):                 # before reading stdin: ssh_reset() leaves it open
             time.sleep(0.2)                   # paramiko confirms the command only after check_channel_exec_request returns
@@ -215,7 +224,7 @@ def github(tag, data, sums=None, digest=None):
     name = 'NBT-%s-python.zip' % tag
     good = hashlib.sha256(data).hexdigest()
 
-    def fetch(url, progress=None):
+    def fetch(url, progress=None, part=None):
         if url == easy.LATEST:
             return json.dumps({'tag_name': tag, 'assets': [
                 {'name': 'NBT.exe'}, {'name': name, 'digest': 'sha256:' + (digest or good)}]}).encode()
@@ -228,7 +237,7 @@ def github(tag, data, sums=None, digest=None):
     return fetch
 
 
-def offline(url, progress=None):
+def offline(url, progress=None, part=None):
     raise urllib.error.URLError('no internet')
 
 
@@ -263,7 +272,7 @@ def test_download():
     (two / 'payload/slot/boot.sh').unlink()
     check(fails(lambda: easy.use_release(two), 'damaged'), 'download: a file that is gone is noticed')
     check(easy.get_latest(quiet, cache=cache, fetch=offline)[1] == '2026.1.2.9-aaaa', 'download: offline skips a damaged one')
-    again = lambda url, progress=None: github('v2026.1.2.10-bbbb', data)(easy.LATEST if url == easy.TAGGED + 'v2026.1.2.10-bbbb' else url)
+    again = lambda url, progress=None, part=None: github('v2026.1.2.10-bbbb', data)(easy.LATEST if url == easy.TAGGED + 'v2026.1.2.10-bbbb' else url)
     check(easy.get_tagged('v2026.1.2.10-bbbb', quiet, cache=cache, fetch=again)[0] == two and easy.use_release(two),
           'download: that same one can be had again')
     evil = io.BytesIO()
@@ -286,7 +295,7 @@ def test_installer_known():
 
 def test_internet():
     def answer(what):
-        def fetch(url, progress=None):
+        def fetch(url, progress=None, part=None):
             if isinstance(what, Exception):
                 raise what
             return what
@@ -303,12 +312,109 @@ def test_internet():
             lambda: easy.get_tagged('v1', quiet, cache=empty, fetch=answer(what)))), 'internet: %s is explained' % name)
 
 
+def test_pace():
+    now = [0.0]
+    pace = easy.Pace(lambda: now[0])
+
+    def went(seconds, done, total=17000000):
+        now[0] += seconds
+        pace.add(done, total)
+        return pace.text()
+    check(went(0, 0) == '0.0 of 17.0 MB' and went(1, 400000) == '0.4 of 17.0 MB', 'pace: no guess in the first 2 seconds')
+    check(went(1, 800000) == '0.8 of 17.0 MB, about 45 seconds left', 'pace: %s' % pace.text())
+    now[0] += 4
+    check('about' in pace.text() and 'Nothing new' not in pace.text(), 'pace: a short pause is no stall')
+    now[0] += 4
+    check('Nothing new for 8 seconds, still trying' in pace.text() and 'left' not in pace.text(), 'pace: a stall is said, without a guess')
+    for _ in range(20):
+        went(1, pace.done + 50000)
+    check(pace.text() == '1.8 of 17.0 MB, about 6 minutes left', 'pace: it follows the last seconds: %s' % pace.text())
+    check(went(1, 100000).startswith('0.1 of 17.0 MB'), 'pace: starting over is no trouble')
+    check('Checking' in went(1, 17000000), 'pace: all here')
+    pace = easy.Pace(lambda: now[0])
+    check(went(0, 9000000).startswith('9.0 of') and went(3, 9000000) == '9.0 of 17.0 MB', 'pace: what was kept is not counted as speed')
+    check(went(1, 9500000, 0) == '9.5 MB', 'pace: a size nobody tells is left out')
+
+
+class Flaky(http.server.BaseHTTPRequestHandler):
+    """A server on this computer whose line breaks. cuts: after how many bytes of an answer, one for each request."""
+    data, cuts, ranges, asked = bytes(range(256)) * 4000, [], True, []
+
+    def do_GET(self):
+        start = int((self.headers.get('Range') or 'bytes=0-')[6:-1])
+        Flaky.asked.append(start)
+        if start >= len(self.data):
+            self.send_error(416)
+            return
+        if start and self.ranges:
+            self.send_response(206)
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (start, len(self.data) - 1, len(self.data)))
+        else:
+            start = 0
+            self.send_response(200)
+        rest = self.data[start:]
+        self.send_header('Content-Length', str(len(rest)))
+        self.end_headers()
+        self.wfile.write(rest[:Flaky.cuts.pop(0)] if Flaky.cuts else rest)
+
+    def log_message(self, *what):
+        pass
+
+
+def test_resume():
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Flaky)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    os.environ['no_proxy'] = '127.0.0.1'
+    url, part = 'http://127.0.0.1:%d/x' % server.server_port, Path(tempfile.mkdtemp(prefix='easy-part-')) / 'x.download'
+    whole, seen = Flaky.data, []
+
+    def get(cuts, ranges=True, **more):
+        Flaky.cuts, Flaky.ranges, Flaky.asked = list(cuts), ranges, []
+        return easy.fetch(url, lambda done, total: seen.append((done, total)), sleep=lambda s: None, **more)
+
+    def broken(call):
+        try:
+            call()
+        except easy.TROUBLE:
+            return True
+        return False
+    try:
+        check(get([300000, 200000], part=part) == whole and Flaky.asked == [0, 300000, 500000], 'resume: goes on where it broke off, twice')
+        check(all(t == len(whole) for _, t in seen) and [d for d, _ in seen] == sorted(d for d, _ in seen), 'resume: the bar never jumps back')
+        part.unlink()
+        check(broken(lambda: get([300000] + [0] * 9, part=part)) and part.stat().st_size == 300000, 'resume: gives up when nothing more comes, keeps the piece')
+        check(len(Flaky.asked) == 6, 'resume: after 5 more tries')
+        check(get([], part=part) == whole and Flaky.asked == [300000], 'resume: the next click goes on from there')
+        check(get([], part=part) == whole and Flaky.asked == [len(whole), 0], 'resume: a piece that is whole already does not confuse it')
+        part.write_bytes(whole[:1000])
+        check(get([], ranges=False, part=part) == whole and part.read_bytes() == whole, 'resume: a server that cannot do that sends all')
+        check(broken(lambda: get([10])) and len(Flaky.asked) == 1, 'resume: small answers are not kept or repeated')
+    finally:
+        server.shutdown()
+        server.server_close()
+    check(broken(lambda: easy.fetch(url, part=part, sleep=None)), 'resume: no server at all is said at once')
+
+    cache = Path(tempfile.mkdtemp(prefix='easy-cache-'))
+    tag = 'v2026.12.20.1-aaaa'
+    good = github(tag, made_up_release(cache, tag, BOOT_OLD))
+
+    def stops(url, progress=None, part=None):
+        if part:
+            part.write_bytes(b'x' * 3200000)
+            raise ConnectionError('it stopped halfway')
+        return good(url)
+    check(fails(lambda: easy.get_latest(quiet, cache=cache, fetch=stops), 'The 3.2 MB that are here are kept'), 'resume: said what is kept')
+    check(easy.downloaded(cache) == [], 'resume: half a download is no version')
+    easy.get_latest(quiet, cache=cache, fetch=good)
+    check(not list(cache.glob('*.download')), 'resume: nothing left of it in the end')
+
+
 def test_older():
     cache = Path(tempfile.mkdtemp(prefix='easy-older-'))
     tags = ['v2026.12.9.17-aaaa', 'v2026.12.14.48-bbbb', 'v2026.12.4.13-cccc', 'v2026.12.8.15-dddd', 'v2026.12.12.1-eeee']
     data = {tag: made_up_release(cache, tag, BOOT_OLD) for tag in tags}
 
-    def fetch(url, progress=None):
+    def fetch(url, progress=None, part=None):
         if url == easy.RELEASES:
             return json.dumps([{'tag_name': t, 'draft': t.endswith('eeee'), 'assets': [{'name': 'NBT-%s-python.zip' % t}]}
                                for t in tags] + [{'tag_name': 'v2026.12.13.40-ffff', 'assets': []},
@@ -320,7 +426,7 @@ def test_older():
     folder, version, _ = easy.get_release(found[-1], quiet, cache=cache, fetch=fetch)
     check(version == '2026.12.8.15-dddd' and easy.downloaded(cache) == [folder], 'older: %s downloaded and checked' % version)
     data[tags[0]] += b'x'
-    broken = lambda url, progress=None: github(tags[0], data[tags[0]], sums='0' * 64)(url, progress)
+    broken = lambda url, progress=None, part=None: github(tags[0], data[tags[0]], sums='0' * 64)(url, progress)
     check(fails(lambda: easy.get_release(found[1], quiet, cache=cache, fetch=broken), 'checksum'), 'older: a wrong checksum is refused')
     check(fails(lambda: easy.list_releases(offline), 'needs internet'), 'older: no internet is explained')
 
@@ -465,6 +571,8 @@ if __name__ == '__main__':
         releases = test_download()
         test_installer_known()
         test_internet()
+        test_pace()
+        test_resume()
         test_older()
         test_car(releases)
         test_not_coded(releases)

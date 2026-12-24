@@ -32,6 +32,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from collections import deque
 from pathlib import Path, PurePosixPath
 
 import nbt_aa_installer as engine
@@ -39,6 +40,7 @@ import nbt_ssh_unlock as unlock
 from nbt_aa_installer import RT_DIR, SLOT_FILE, SLOT_INFO, SLOT_MARK, SLOT_PROVEN, InstallError
 
 TITLE = 'NBT Easy Installer'
+LONG = 180                             # seconds: both waits at a restart are about 2 minutes, then it is worth a word
 LATEST = 'https://api.github.com/repos/valinet/nbt-aacp/releases/latest'
 RELEASES = 'https://api.github.com/repos/valinet/nbt-aacp/releases?per_page=100'
 TAGGED = 'https://api.github.com/repos/valinet/nbt-aacp/releases/tags/'
@@ -136,23 +138,108 @@ def ask_github(url, fetch):
     return answer
 
 
-def fetch(url, progress=None):
-    request = urllib.request.Request(url, headers={'User-Agent': 'nbt-easy-installer'})
-    with urllib.request.urlopen(request, timeout=30) as answer:
-        total = int(answer.headers.get('Content-Length') or 0)
-        data = bytearray()
+def receive(url, data, progress, part):
+    """What the server sends, added to data (a bytearray) and to the file part. With something in data already only the
+    rest is asked for. progress(bytes here, bytes in all or 0)."""
+    headers = {'User-Agent': 'nbt-easy-installer'}
+    if data:
+        headers['Range'] = 'bytes=%d-' % len(data)
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as answer:
+        span = re.match(r'bytes (\d+)-\d+/(\d+)', answer.headers.get('Content-Range') or '')
+        if data and not (answer.status == 206 and span and int(span.group(1)) == len(data)):
+            forget(data, part)
+            if answer.status == 206:
+                raise ConnectionError('the wrong piece was sent')
+        total = int(span.group(2)) if data else int(answer.headers.get('Content-Length') or 0)
         while True:
-            block = answer.read(65536)
+            if progress:
+                progress(len(data), total)
+            block = answer.read1(65536)         # what is there, not waiting for all of it: a slow line shows as slow
             if not block:
                 break
             data.extend(block)
             if len(data) > MAX_DOWNLOAD:
+                forget(data, part)
                 raise InstallError('The download is far bigger than a release should be. Stopped.')
-            if progress and total:
-                progress(len(data) / total)
+            if part:
+                try:
+                    with open(part, 'ab') as kept:
+                        kept.write(block)
+                except OSError:                 # only for a later try; a gap would be noticed by the checksum
+                    pass
     if total and len(data) != total:
-        raise InstallError('The download stopped halfway. Try again.')
-    return bytes(data)
+        raise ConnectionError('it stopped halfway')
+
+
+def forget(data, part):
+    data.clear()
+    if part:
+        part.unlink(missing_ok=True)
+
+
+def fetch(url, progress=None, part=None, sleep=time.sleep):
+    """The bytes at url. part: a file that keeps what has arrived, so that a download cut short goes on from there: by
+    itself as long as more keeps coming, else the next time it is asked for."""
+    data = bytearray(part.read_bytes()) if part and part.is_file() else bytearray()
+    arrived, tries = False, 0
+    while True:
+        before = len(data)
+        try:
+            receive(url, data, progress, part)
+            return bytes(data)
+        except (OSError, http.client.HTTPException) as exc:
+            code = getattr(exc, 'code', 500)
+            if code == 416 and data:            # there is no "rest" of what is here: from the start
+                forget(data, part)
+                continue
+            more = len(data) > before
+            arrived, tries = arrived or more, 1 if more else tries + 1
+            if not part or not arrived or code < 500 or tries > 5:
+                raise
+        sleep(min(2 ** tries, 15))
+
+
+def length(seconds):
+    return '%d:%02d' % divmod(int(seconds), 60)
+
+
+class Pace:
+    """How a download is going, in words: from what arrived in the last 10 seconds."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.seen, self.start = clock, deque(), None
+        self.done = self.total = 0
+
+    def add(self, done, total):
+        now = self.clock()
+        if done < self.done:                    # it had to start over
+            self.seen.clear()
+        if self.start is None:
+            self.start = now
+        if not self.seen or done != self.done:
+            self.seen.append((now, done))
+        self.done, self.total = done, total
+
+    def text(self):
+        now = self.clock()
+        here = '%.1f of %.1f MB' % (self.done / 1e6, self.total / 1e6) if self.total else '%.1f MB' % (self.done / 1e6)
+        if self.total and self.done >= self.total:
+            return '%s. Checking it ...' % here
+        quiet = now - self.seen[-1][0] if self.seen else 0
+        if quiet >= 5:
+            return ('%s. Nothing new for %d seconds, still trying.\nWhat is here is kept. Slow Wi-Fi? Move closer, or use '
+                    "your phone's hotspot." % (here, quiet))
+        while len(self.seen) > 2 and now - self.seen[0][0] > 10:
+            self.seen.popleft()
+        if self.total and self.start is not None and now - self.start >= 2:
+            since, first = self.seen[0]
+            if self.done > first and now > since:
+                left = (self.total - self.done) * (now - since) / (self.done - first)
+                if left <= 55:
+                    return '%s, about %d seconds left' % (here, 5 * max(1, -(-left // 5)))
+                minutes = int(-(-left // 60))
+                return '%s, about %d minute%s left' % (here, minutes, '' if minutes == 1 else 's')
+        return here
 
 
 def version_key(name):
@@ -272,22 +359,30 @@ def get_release(release, log, progress=None, cache=None, fetch=fetch):
     if not asset:
         raise InstallError('This release has no package this app can use.')
     name = asset['name']
-    sums = {}
+    sums, part = {}, None
     try:
         for line in fetch(DOWNLOADS + tag + '/SHA256SUMS.txt').decode('utf-8', 'replace').splitlines():
             words = line.split()
             if len(words) >= 2:
                 sums[words[-1].lstrip('*')] = words[0].lower()
         log('Downloading %s' % name)
-        data = fetch(DOWNLOADS + tag + '/' + name, progress)
+        cache.mkdir(parents=True, exist_ok=True)
+        part = cache / ('%s.%s.download' % (tag, re.sub('[^0-9a-f]', '', sums.get(name, ''))[:12]))
+        data = fetch(DOWNLOADS + tag + '/' + name, progress, part)
     except TROUBLE as exc:
-        raise InstallError('The download failed. %s.' % why(exc))
+        kept = part.stat().st_size if part and part.is_file() else 0
+        raise InstallError('The download stopped. %s.%s' % (
+            why(exc), '\nNext: try again. The %.1f MB that are here are kept, it goes on from there.' % (kept / 1e6)
+            if kept else ''))
     digest = hashlib.sha256(data).hexdigest()
     wanted = {sums.get(name), str(asset.get('digest') or 'sha256:' + digest).split(':')[-1].lower()}
     if wanted != {digest}:
+        part.unlink(missing_ok=True)
         raise InstallError('The download does not match its checksum. Try again.')
     log('Checksum OK: %s' % digest)
     unpack(data, folder)
+    for kept in cache.glob('*.download'):
+        kept.unlink(missing_ok=True)
     return folder, use_release(folder), 'downloaded'
 
 
@@ -354,6 +449,8 @@ def read_car(nbt):
         if exists(nbt, '%s/slot-%s/%s' % (RT_DIR, slot, MAIN_PLUGIN)):
             text = nbt.run("cat '%s/slot-%s/version'" % (RT_DIR, slot), check=False)[1].decode('ascii', 'replace')
             versions[slot] = text.strip().split('\n')[0] or 'unknown version'
+    if selected != running and selected in versions and exists(nbt, '%s/slot-%s/%s' % (RT_DIR, selected, SLOT_MARK)):
+        del versions[selected]          # half written, or it crashed: iDrive does not start it, so neither offer that
     return {'running': running, 'selected': selected, 'versions': versions}
 
 
@@ -451,7 +548,80 @@ def wait_until_good(connect, say, clock=time.monotonic, sleep=time.sleep, down_l
             if nbt:
                 nbt.close()
         sleep(5)
-    raise RuntimeError('No answer about the 2-minute check. Look at the iDrive screen: a green box means it is fine.')
+    raise RuntimeError('No answer about the 2-minute check. Look at the iDrive screen: a green box means it is fine.\n'
+                       'Next: connect again. Step 2 then shows which version runs.')
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# when something went wrong: what is on the car now. Only what is certain.
+LOST, SILENT = 'The connection to the car was lost.', 'The car stopped answering.'
+
+
+class Trouble(RuntimeError):
+    """An error at another step, or with another large line, than the job it happened in."""
+
+    def __init__(self, text, step=None, title=None):
+        super().__init__(text)
+        self.step, self.title = step, title
+
+
+def said(exc):
+    return str(exc) if isinstance(exc, (InstallError, RuntimeError)) else '%s: %s' % (type(exc).__name__, exc)
+
+
+class Stages:
+    """How far engine.install() got, from what it logs."""
+    BEFORE, WRITING, LAST_STEPS, DONE = range(4)
+
+    def __init__(self):
+        self.stage, self.running = self.BEFORE, None
+
+    def log(self, text):
+        for target in 'AB':
+            for running in ('A', 'B', engine.tr('slot_none')):
+                if text == engine.tr('slot_target') % (target, running):
+                    self.stage, self.running = self.WRITING, running.lower()
+        if self.stage == self.WRITING and text.endswith(' files unchanged, not written again'):
+            self.stage = self.LAST_STEPS
+        elif text == engine.tr('done_install'):
+            self.stage = self.DONE
+
+    def left(self, before, now):
+        """before, now: what read_car() said before the install and after it failed (None: no answer any more)."""
+        if self.stage == self.BEFORE:
+            return 'No version on your car was changed.'
+        if self.stage == self.DONE:
+            raise Trouble('The install is complete, only the connection was lost after it.\n'
+                          'Next: connect again, then restart iDrive.', 1, 'Connection lost')
+        runs = before['versions'].get(self.running)
+        runs = 'Your car still runs %s. ' % runs if runs and (not now or now['running'] == self.running) else ''
+        again = 'install again' if now else 'check the cable, then install again'
+        if self.stage == self.WRITING:
+            return '%sThe unfinished copy next to it will not start.\nNext: %s.' % (runs, again) if runs else (
+                'The unfinished copy on the car will not start.\nNext: %s.' % again)
+        return '%sThe new files are there, but the last steps are not finished.\nNext: %s, before you restart iDrive.' % (
+            runs, again)
+
+
+def left_unchanged(before, now):
+    return 'Nothing was changed on your car.'
+
+
+def left_options(before, now):
+    return 'Some of the settings may be changed already.\nNext: open "Cluster and HUD..." again to see them.'
+
+
+def left_uninstall(before, now):
+    return 'Part of it may be removed already.\nNext: uninstall again.'
+
+
+def left_back(before, now):
+    if not now:
+        return ('It is not certain whether the car got it.\nNext: check the cable, then connect again. Step 2 shows which '
+                'version starts next.')
+    if now['selected'] != before['selected']:
+        return 'The car is set to the previous version all the same.\nNext: restart iDrive.'
+    return 'Nothing was changed on your car.'
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -628,6 +798,28 @@ def dark_title(window):
             pass
 
 
+def call_back(window):
+    """Windows: the taskbar button flashes until the window is looked at, unless it is in front already."""
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class Flash(ctypes.Structure):
+                _fields_ = [('size', wintypes.UINT), ('window', wintypes.HWND), ('how', wintypes.DWORD),
+                            ('count', wintypes.UINT), ('pause', wintypes.DWORD)]
+            user = ctypes.windll.user32
+            user.GetParent.restype = user.GetForegroundWindow.restype = wintypes.HWND
+            user.GetParent.argtypes = [wintypes.HWND]
+            top, front = user.GetParent(window.winfo_id()), user.GetForegroundWindow()
+            ours = wintypes.DWORD()
+            user.GetWindowThreadProcessId(wintypes.HWND(front), ctypes.byref(ours))
+            if ours.value != os.getpid():       # in front: this window, or a pop-up of it
+                user.FlashWindowEx(ctypes.byref(Flash(ctypes.sizeof(Flash), top, 3 | 12, 0, 0)))
+        except Exception:
+            pass
+
+
 # What stands out in the large message: for people who only glance at it.
 BOLD = re.compile('|'.join((
     'iDrive is still starting', 'SSH was never unlocked', 'wait a minute', 'ENET cable in', 'Ignition on',
@@ -637,7 +829,8 @@ BOLD = re.compile('|'.join((
     'OBD / ENET cable', 'get a newer NBT Easy Installer first', 'The stick is ready', 'Only one version is on the car',
     'VPN off', 'REMOTE_HMI and TERMINAL_UI', 'do not lock the car', 'Leave the cable in', 'type its password',
     'hold BACK', 'Hold the power button', 'Now restart iDrive', 'Restart iDrive', 'needs internet', 'No internet',
-    'wrong user or password', r'\b20\d\d\.\d+\.\d+[\w.+-]*\w', r'"[^"\n]+"')))
+    'wrong user or password', 'Your car still runs', 'No version on your car was changed', 'Nothing was changed on your car',
+    'This try changed nothing on your car', 'will not start', 'still trying', 'longer than usual', 'install is complete', r'\b20\d\d\.\d+\.\d+[\w.+-]*\w', r'"[^"\n]+"')))
 
 
 class Message:
@@ -1047,6 +1240,7 @@ class App:
         self.hosts, self.ports = hosts, ports
         self.events = queue.Queue()
         self.busy = False
+        self.live, self.live_shown, self.pace = None, 0, Pace()
         self.release = self.address = self.car = self.login = None
         sharp_text()
         self.root = root = tk.Tk()
@@ -1208,6 +1402,37 @@ class App:
 
     def progress(self, part):
         self.events.put(lambda: self.show_part(part))
+
+    def receiving(self, done, total):
+        """A download: called for every piece."""
+        def show():
+            self.pace.add(done, total)
+            self.live = lambda: (0, self.pace.text())
+            if total:
+                self.show_part(done / total)
+        self.events.put(show)
+
+    def waiting(self, step, text):
+        """A wait that cannot be measured: what is going on, and how long it already takes."""
+        def show():
+            if self.waits_for == text:
+                return
+            self.waits_for, since = text, time.monotonic()
+
+            def words():
+                gone = time.monotonic() - since
+                return step, '%s\n%s' % (text, '%s so far.' % length(gone) if gone < LONG else
+                                         'It takes longer than usual (%s). Leave the cable in and the ignition on. This '
+                                         'window stops waiting by itself after about 10 minutes.' % length(gone))
+            self.live, self.live_shown = words, 0
+        self.events.put(show)
+
+    def show_live(self):
+        if self.live and time.monotonic() - self.live_shown >= 0.5:
+            self.live_shown = time.monotonic()
+            step, text = self.live()
+            if text != self.message.text:
+                self.set_status(step, text)
 
     def show_part(self, part):
         self.bar.stop()
@@ -1374,7 +1599,7 @@ class App:
             self.load_versions()
         elif action == 'get':
             self.message.configure(text='Getting %s from GitHub.' % what['tag_name'][1:])
-            self.work(0, lambda: get_release(what, self.log, self.progress), self.picked_version,
+            self.work(0, lambda: get_release(what, self.log, self.receiving), self.picked_version,
                       ('Downloading', 'Downloaded', 'Download failed'))
         else:
             try:
@@ -1446,6 +1671,7 @@ class App:
         try:
             while not self.events.empty():
                 self.events.get()()
+            self.show_live()
             self.link.tick()
         finally:                    # whatever went wrong in one of them: without this the window would hang for good
             self.next_pump = self.root.after(40, self.pump)
@@ -1516,7 +1742,8 @@ class App:
         (while it runs, after it, when it went wrong) of a job that is not the step itself."""
         if self.busy:
             return
-        self.busy = True
+        self.busy, started = True, time.monotonic()
+        self.live, self.waits_for, self.pace = None, None, Pace()
         self.bar.configure(mode='indeterminate', value=0)
         self.bar.start(15)
         self.bar.grid()
@@ -1529,8 +1756,11 @@ class App:
         self.refresh()
         self.link.show(moving=step > 0)         # the download does not go over the cable
 
-        def finish(result, error):
-            self.busy = False
+        def finish(result, exc):
+            self.busy, self.live = False, None
+            error = said(exc) if exc else None
+            if time.monotonic() - started > 5:
+                call_back(self.root)
             self.bar.stop()
             self.bar.grid_remove()
             self.link.show(moving=False)
@@ -1540,10 +1770,12 @@ class App:
                 self.message.configure(text=error + '\nOften it is ts&SK412. This app never saves it.')
                 self.rows[1]['entry'].focus_set()
             elif error:
-                self.failed = step if own else None
-                self.show_state(titles[2], 'bad', step=shown)
+                at = getattr(exc, 'step', None)
+                at = step if at is None else at
+                self.failed = at if own else None
+                self.show_state(getattr(exc, 'title', None) or titles[2], 'bad', step=at if own else None)
                 if own:
-                    self.set_status(step, error)
+                    self.set_status(at, error)
                 else:
                     self.message.configure(text=error)
                 if 'never unlocked' in error:
@@ -1560,10 +1792,8 @@ class App:
             result = error = None
             try:
                 result = job()
-            except (InstallError, RuntimeError) as exc:
-                error = str(exc)
-            except Exception as exc:      # unexpected: show it instead of dying silently
-                error = '%s: %s' % (type(exc).__name__, exc)
+            except Exception as exc:      # also what nobody expected: show it instead of dying silently
+                error = exc
             self.events.put(lambda: finish(result, error))
 
         threading.Thread(target=run, daemon=True).start()
@@ -1572,11 +1802,13 @@ class App:
         """Like work(), but for the unlock window: errors go to fail() (its own status line), not a step line."""
         if self.busy:
             return
-        self.busy = True
+        self.busy, started = True, time.monotonic()
         self.refresh()
 
         def finish(result, error):
             self.busy = False
+            if time.monotonic() - started > 5:
+                call_back(self.root)
             if error:
                 self.write('Error: ' + error)
                 if fail:
@@ -1589,10 +1821,8 @@ class App:
             result = error = None
             try:
                 result = job()
-            except (InstallError, RuntimeError) as exc:
-                error = str(exc)
             except Exception as exc:
-                error = '%s: %s' % (type(exc).__name__, exc)
+                error = said(exc)
             self.events.put(lambda: finish(result, error))
 
         threading.Thread(target=run, daemon=True).start()
@@ -1602,18 +1832,52 @@ class App:
         host, port, password = self.login
         return engine.Nbt(host, port, 'root', password=password, log=lambda text: None)
 
-    def with_car(self, job):
-        """job(nbt) on a connection, then read the car again."""
+    def with_car(self, job, left=left_unchanged):
+        """job(nbt) on a connection, then read the car again. When it goes wrong, left(before, now) says what that means
+        for the car; now is a second look at it, None when it does not answer any more."""
         def run():
-            nbt = self.open()
+            before = self.car
+            try:
+                nbt = self.open()
+            except Exception as exc:
+                raise RuntimeError('%s\nThis try changed nothing on your car.' % said(exc))
             try:
                 result = job(nbt)
                 car = read_car(nbt)
+            except Exception as exc:
+                transport, words = nbt.client.get_transport(), said(exc)
+                if not (transport and transport.is_active()):
+                    self.log(words)
+                    words = LOST
+                elif words.startswith('Timeout: '):
+                    self.log(words)
+                    words = SILENT
+                nbt.close()
+                now = self.look_again()
+                state = left(before, now)
+                text = words if state in words or 'Nothing was changed.' in words else words + '\n' + state
+                raise RuntimeError(text + ('\nNext: check the cable, then try again.' if 'Next: ' not in text and
+                                           words in (LOST, SILENT) else ''))
             finally:
                 nbt.close()
             self.events.put(lambda: setattr(self, 'car', car))
             return result
         return run
+
+    def look_again(self):
+        """What is on the car after something went wrong, or None. Only reads."""
+        if not answers(*self.login[:2]):
+            return None
+        try:
+            nbt = self.open()
+            try:
+                car = read_car(nbt)
+            finally:
+                nbt.close()
+        except Exception:
+            return None
+        self.events.put(lambda: setattr(self, 'car', car))
+        return car
 
     # --- the steps
     def show_needs(self):
@@ -1668,8 +1932,8 @@ class App:
                 self.set_status(2, 'Ready to install.')
             self.message.configure(text='%s is on this laptop.\n%s%s' % (result[1], self.then(), self.too_new()))
         self.set_status(0, 'Getting %s again ...' % again.lstrip('v') if again else 'Looking for the newest version ...')
-        self.work(0, (lambda: get_tagged(again, self.log, self.progress)) if again else
-                  (lambda: get_latest(self.log, self.progress)), done)
+        self.work(0, (lambda: get_tagged(again, self.log, self.receiving)) if again else
+                  (lambda: get_latest(self.log, self.receiving)), done)
 
     def do_connect(self):
         if self.busy:           # Enter in the password box while a job runs: it still needs the login
@@ -1728,10 +1992,11 @@ class App:
                         'Install anyway' if new else 'Install', careful=new):
             return
         total = len(engine.load_manifest()['files'])
-        count = [0]
+        count, stages = [0], Stages()
 
         def log(text):
             self.log(text)
+            stages.log(str(text))
             if str(text).startswith(('  write ', '  same  ')):
                 count[0] += 1
                 self.progress(min(1.0, count[0] / total))
@@ -1746,7 +2011,7 @@ class App:
             self.set_status(3, 'Now restart iDrive.')
             self.message.configure(text='%s is on the car, but does not run yet.\nNext: restart iDrive.' % self.release[1])
         self.set_status(2, 'Starting ...')
-        self.work(2, self.with_car(lambda nbt: engine.install(nbt, log)), done)
+        self.work(2, self.with_car(lambda nbt: engine.install(nbt, log), stages.left), done)
 
     def restart_only(self):
         """A restart with no version of this project to wait for: not connected (then through the car's gateway, without
@@ -1783,17 +2048,21 @@ class App:
             return engine.Nbt(host, port, 'root', password=password, log=lambda text: None)
 
         def job():
-            nbt = self.open()
+            try:
+                nbt = self.open()
+            except Exception as exc:
+                raise RuntimeError('%s\nThe restart was not sent.' % said(exc))
             try:
                 engine.reboot(nbt, self.log, host=self.login[0])
             finally:
                 nbt.close()
-            version = wait_until_good(connect, lambda text: self.say(3, text))
-            nbt = connect()
-            try:
-                return version, read_car(nbt)
-            finally:
-                nbt.close()
+            self.waiting(3, 'Restart sent. Leave the cable in and the ignition on.')
+            version = wait_until_good(connect, lambda text: self.waiting(3, text))
+            car = self.look_again()
+            if not car:
+                raise Trouble('%s runs and passed its check, only the connection was lost after it.\nNext: connect again '
+                              'if you want to change something.' % version, 1, 'Connection lost')
+            return version, car
 
         def done(result):
             version, self.car = result
@@ -1837,7 +2106,7 @@ class App:
         def save():
             wanted = {name for name, tick in ticks.items() if tick.get()} | ({cluster.get()} - {''})
             window.destroy()
-            self.work(3, self.with_car(lambda nbt: write_options(nbt, self.log, wanted)),
+            self.work(3, self.with_car(lambda nbt: write_options(nbt, self.log, wanted), left_options),
                       lambda changed: self.set_status(3, 'Saved. Restart iDrive to use it.' if changed
                                                       else 'Nothing changed.'),
                       ('Saving settings', 'Settings saved', 'Settings not saved'))
@@ -1859,7 +2128,7 @@ class App:
                 self.set_status(1, describe(self.car))
                 self.set_status(2, 'You went back. Install the newer one again whenever you like.')
                 self.set_status(3, 'Restart iDrive to go back to %s.' % version)
-            self.work(3, self.with_car(lambda nbt: go_back(nbt, self.log)), done,
+            self.work(3, self.with_car(lambda nbt: go_back(nbt, self.log), left_back), done,
                       ('Going back', 'Ready to go back', 'Not changed'))
 
     def do_logs(self):
@@ -1882,7 +2151,7 @@ class App:
             def done(result):
                 self.set_status(1, describe(self.car))
                 self.set_status(3, 'Removed. Hold the power button for about 30 seconds to restart iDrive.')
-            self.work(3, self.with_car(lambda nbt: engine.uninstall(nbt, self.log)), done,
+            self.work(3, self.with_car(lambda nbt: engine.uninstall(nbt, self.log), left_uninstall), done,
                       ('Removing', 'Removed', 'Not removed'))
 
     def do_unlock(self):

@@ -9,6 +9,7 @@ import gc
 import os
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -175,7 +176,7 @@ def test_any_order():
 
 def test_damaged():
     fetch = base.github(NEW, made_up_release(None, NEW, BOOT_NEW))
-    both = lambda url, progress=None: fetch(easy.LATEST if url == easy.TAGGED + NEW else url, progress)
+    both = lambda url, progress=None, part=None: fetch(easy.LATEST if url == easy.TAGGED + NEW else url, progress)
     w = Window(fetch=both)
     w.connect()
     w.damage(NEW)
@@ -191,6 +192,125 @@ def test_damaged():
     w = Window(damage=NEW)
     check(w.title == 'Download damaged' and w.lit() == [1], 'damaged: the app starts all the same and says so')
     w.close('damaged at the start')
+
+
+def test_lost():
+    """The cable comes out during an install: what the app then says about the car has to be so."""
+    w = Window(here=(OLD, NEW))
+    app, car = w.app, w.car
+    w.connect()
+    pick(w, OLD)
+    w.step(3)
+    w.step(4)
+    pick(w, NEW)
+    runs = lambda: app.car['versions'].get(app.car['running'])
+    still = 'Your car still runs %s.' % OLD[1:]
+
+    def pull(at, back):
+        """back: it is in again before the app looks a second time."""
+        real, car.cut = easy.answers, at
+        easy.answers = lambda *a, **k: (car.put_back() if back else None, real(*a, **k))[1]
+        try:
+            w.step(3)
+        finally:
+            easy.answers = real
+            car.put_back()
+        check('Command failed' not in w.text and 'connection to the car was lost' in w.text, 'lost: in plain words')
+        check('Next: ' in w.text and w.title == 'Install failed' and w.lit() == [3], 'lost: and what to do next')
+
+    for back in (False, True):
+        seen = 'looked again' if back else 'no answer'
+        pull('/opt/mm/bin/NmeCmdLine', back)
+        check('No version on your car was changed.' in w.text and not car.at(engine.RT_DIR + '/slot-b').exists(),
+              'lost before the first file (%s): nothing changed' % seen)
+    for back in (False, True):
+        seen = 'looked again' if back else 'no answer'
+        pull("boot.sh.tmp'", back)
+        check(still in w.text and 'will not start' in w.text, 'lost while copying (%s): %s' % (seen, still))
+        car.restart()
+        w.connect()
+        check(runs() == OLD[1:], 'lost while copying (%s): and so it is, also after a restart' % seen)
+    check(NEW[1:] not in app.car['versions'].values() or w.lit() == [3], 'lost while copying: the half one is not offered')
+    pull('vid.dpi', False)
+    check(still in w.text and 'last steps are not finished' in w.text and 'before you restart' in w.text, 'lost at the last steps: said')
+    w.step(3)
+    check(w.title == 'Installed', 'lost: installing again finishes it')
+
+    real, easy.read_car = easy.read_car, lambda nbt: (_ for _ in ()).throw(EOFError())
+    try:
+        w.step(3)
+    finally:
+        easy.read_car = real
+    check(w.title == 'Connection lost' and 'install is complete' in w.text and w.lit() == [2], 'lost after the install: not called failed')
+    w.connect()
+    check(w.lit() == [4], 'lost after the install: then the restart is next')
+
+    car.down = True
+    w.step(4)
+    check('The restart was not sent.' in w.text, 'lost before the restart: said')
+    w.do(app.do_uninstall)
+    check('This try changed nothing on your car.' in w.text, 'lost before anything was sent: said')
+    car.put_back()
+    car.cut = "cat > '%s.tmp'" % engine.SLOT_FILE
+    w.do(app.do_back)
+    check('not certain' in w.text and 'Step 2 shows' in w.text, 'lost while going back: no claim')
+    car.put_back()
+    w.close('lost')
+
+
+def test_waits():
+    """What cannot be hurried: a slow download, and the restart."""
+    gate = threading.Event()
+    good = base.github(NEW, made_up_release(None, NEW, BOOT_NEW))
+
+    def slow(url, progress=None, part=None):
+        if part:
+            for done in (0, 4000000, 8000000):
+                progress(done, 17000000)
+                time.sleep(0.05)
+            gate.wait(20)
+        return good(url, progress, part)
+    w = Window(here=(), fetch=slow)
+    app = w.app
+    flashed, real_flash, real_long = [], easy.call_back, easy.LONG
+    easy.call_back = flashed.append
+    try:
+        app.buttons[0].invoke()
+        w.wait(1)
+        check(app.busy and '8.0 of 17.0 MB' in w.text and abs(float(app.bar['value']) - 8 / 17) < 0.01, 'waits: how much is here')
+        app.pace.seen[-1] = (time.monotonic() - 9, 8000000)
+        w.wait(0.7)
+        check('still trying' in w.text, 'waits: a stall is said')
+        gate.set()
+        w.idle()
+        w.wait(0.6)
+        check(w.title == 'Downloaded' and 'MB' not in w.text and not flashed, 'waits: then the result stays; a short job calls nobody')
+        w.connect()
+        w.step(3)
+        texts, real = [], easy.wait_until_good
+
+        def long_one(connect, say):
+            version = real(connect, lambda text: None)
+            say('Restarting. This takes a minute or two.')
+            time.sleep(1.2)
+            texts.append(w.text)
+            easy.LONG = 1
+            time.sleep(0.8)
+            texts.append(w.text)
+            easy.LONG = 180
+            time.sleep(3.2)
+            return version
+        easy.wait_until_good = long_one
+        del flashed[:]                  # the install may have been a long one too
+        w.step(4)
+        check('0:01 so far' in texts[0] and 'This takes a minute' in texts[0], 'waits: the restart counts: %r' % texts[0])
+        check('longer than usual (0:0' in texts[1], 'waits: and says when it takes long')
+        check(w.title == 'Ready to use' and flashed == [w.root], 'waits: after a long one the taskbar calls')
+    finally:
+        gate.set()
+        easy.call_back, easy.LONG = real_flash, real_long
+    check(easy.call_back(w.root) is None, 'waits: the real call does no harm')
+    w.close('waits')
 
 
 def test_newer_installer():
@@ -326,8 +446,8 @@ if __name__ == '__main__':
     # The closed windows stay in memory. Else Python may clear one away in a thread of the next, which then waits a second
     # for each of its pictures. The app has one window and Tk's own loop, so no such wait.
     gc.disable()
-    tests = {f.__name__[5:]: f for f in (test_order, test_any_order, test_damaged, test_newer_installer, test_unlock,
-                                         test_unlock_closed_early, test_questions)}
+    tests = {f.__name__[5:]: f for f in (test_order, test_any_order, test_damaged, test_lost, test_waits,
+                                         test_newer_installer, test_unlock, test_unlock_closed_early, test_questions)}
     for name in sys.argv[1:] or tests:
         tests[name]()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')

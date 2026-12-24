@@ -107,6 +107,12 @@ It installs with its own copy of `nbt_aa_installer.py`, never with the one in th
 version of that file the app does not know (`INSTALLERS` in `nbt_easy.py`), it says so and asks before it installs. After
 merging a new `nbt_aa_installer.py` from valinet, add its hash there; `test_nbt_easy.py` fails until you do.
 
+A download that breaks off goes on from where it was, by itself or at the next click; what is there is in
+`<tag>.<checksum>.download` next to the versions until it is complete and checked. When a step on the car goes wrong, the
+app says what that means for the car (`Stages` and the `left_...` functions in `nbt_easy.py`): only what the order of the
+steps in `nbt_aa_installer.py` makes certain, so read those again after merging a new one. `test_lost` pulls the cable at
+each stage and restarts the pretend car to see whether it was true.
+
 Run it: `pip install "paramiko>=3.4,<4"` then `python nbt_easy.py`. A ready-to-run Windows `.exe` and a Python zip are
 built by the **easy-installer** GitHub Action (`.github/workflows/easy-installer.yml`) and attached to each run as
 artifacts — no QNX toolchain or secrets needed, so it runs on a fork. To build locally: `installer/build_easy_windows.ps1`
