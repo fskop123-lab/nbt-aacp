@@ -1,0 +1,127 @@
+"""What the Easy Installer knows and makes without a car: python installer/test_companion.py   (needs paramiko)
+
+The compatibility answers (cars.py), a newer version of the app, the emergency stick, the session log, and the check for
+new releases of valinet (check_upstream.py).
+"""
+import json
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cars  # noqa: E402
+import check_upstream  # noqa: E402
+import nbt_easy as easy  # noqa: E402
+from test_nbt_easy import BOOT_OLD, FAILED, check, fails, made_up_release, offline  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+
+
+def test_cars():
+    wanted = {
+        'NBT_O16255A': ('nbt', True, 'Yes'), ' nbt_l15184a ': ('nbt', True, 'Yes'), 'NBT L15184A': ('nbt', True, 'Yes'),
+        'NBT\\_O16255A': ('nbt', True, 'Yes'), 'Road Map EUROPE Next 2022-1 NBT_O16255A': ('nbt', True, 'Yes'),
+        'NBT_J14275A': ('nbt', True, 'Most likely'), 'NBT_C12341I': ('nbt', True, 'Partly'), 'NBT_E12999I': ('nbt', True, 'Partly'),
+        'Road Map EUROPE EAST Next 2022-1': ('nbt', True, 'Right screen'), 'HU_NBT': ('nbt', True, 'Right screen'),
+        'NBT_Z19001A': ('', None, 'Not rec'), 'hello': ('', None, 'Not rec'), 'F10': ('', None, 'Not rec'), '': ('', None, ''),
+        # the same number without what stands before it: could be another head unit
+        'O16255A': ('nbt', None, 'Does the line'), 'Z19001A': ('nbt', None, 'Does the line'),
+        # everything else is never a yes
+        'NBTevo_P17502I': ('evo', False, ''), 'NBTEVO_O16255A': ('evo', False, ''), 'Road Map Europe EVO 2022-1': ('evo', False, ''),
+        'Road Map Europe PREMIUM 2020': ('cic', False, ''), 'CIC': ('cic', False, ''), 'Road Map Europe MOTION 2019': ('other', False, ''),
+        'Road Map Europe ROUTE 2020': ('other', False, ''), 'EntryNav2': ('other', False, ''), 'ID6': ('evo', False, ''),
+    }
+    wrong = [(said, cars.look_up(said)) for said, (key, good, title) in wanted.items()
+             if cars.look_up(said)[:2] != (key, good) or not cars.look_up(said).title.startswith(title)]
+    check(not wrong, 'cars: %d answers %s' % (len(wanted), wrong))
+    check('Legacy (F6)' in cars.look_up('NBT_B13322A').text and 'Legacy' not in cars.look_up('NBT_O16255A').text,
+          'cars: the sound setting only where owners needed it')
+    check(all(re.fullmatch(r'[A-Z]\d{5}[A-Z]', v) for v in cars.NBT) and [f[0] for f in cars.FAMILIES] == ['nbt', 'cic', 'evo'],
+          'cars: the table is in order')
+
+
+def test_app_versions():
+    keys = [easy.app_key(v) for v in ('1.0-beta1', '1.0-beta2', '1.0-beta10', '1.0', '1.0.1', '1.1-beta1', '1.1', '2.0')]
+    check(None not in keys and keys == sorted(keys) and easy.app_key('nonsense') is None, 'app: versions in order')
+    check(easy.app_key(easy.VERSION) is not None, 'app: its own version is one of them')
+
+    def page(*tags, **more):
+        return lambda url, *a: json.dumps([dict({'tag_name': t}, **more) for t in tags]).encode()
+    check(easy.newer_app(page('easy-v9.0', 'easy-v9.1-beta1', 'v2026.12.24.150-aaaa', 'easy-vX')) == '9.1-beta1', 'app: a newer one is seen')
+    check(easy.newer_app(page('easy-v' + easy.VERSION, 'easy-v0.9')) is None and easy.newer_app(page()) is None, 'app: this one is the newest')
+    check(easy.newer_app(page('easy-v9.0', draft=True)) is None, 'app: a draft is not out')
+    check(easy.newer_app(offline) is None and easy.newer_app(lambda url: b'<html>') is None, 'app: no internet, no word about it')
+    check(easy.recommended([{'tag_name': 'b', 'prerelease': True}, {'tag_name': 'a'}])['tag_name'] == 'a'
+          and easy.recommended([{'tag_name': 'b', 'prerelease': True}])['tag_name'] == 'b', 'versions: a test version only when there is no other')
+
+
+def test_stick():
+    stick = Path(tempfile.mkdtemp(prefix='easy-stick-'))
+    (stick / 'holiday.jpg').write_bytes(b'x')
+    check(fails(lambda: easy.make_stop_stick(stick), 'That is a folder'), 'stick: a folder is refused')
+    check(fails(lambda: easy.make_stop_stick(stick / 'gone'), 'cannot be opened'), 'stick: pulled out')
+    check(fails(lambda: easy.make_stop_stick(Path(stick.anchor) if os.name != 'nt' else os.environ['SystemDrive'] + '\\'),
+                'drive of this computer'), 'stick: the drive of this computer is refused')
+    real, easy.os.path.ismount = os.path.ismount, lambda path: True         # as if it were a drive
+    try:
+        target = easy.make_stop_stick(stick)
+        check(target == stick / 'disable_aacp.txt' and target.is_file() and (stick / 'holiday.jpg').read_bytes() == b'x',
+              'stick: the file is on it, the rest untouched')
+        check(easy.make_stop_stick(stick) == target, 'stick: a second time does no harm')
+        (stick / 'upd12345.bin').write_bytes(b'x')
+        check(fails(lambda: easy.make_stop_stick(stick), 'update file'), 'stick: not one with an update file on it')
+    finally:
+        os.path.ismount = real
+    loader = HERE.parent / 'src' / 'idrive' / 'aa_loader.c'
+    if loader.is_file():
+        check('#define STICK "%s"' % easy.STICK_FILE in loader.read_text(encoding='utf-8'), 'stick: the name the loader looks for')
+
+
+def test_log():
+    folder = Path(tempfile.mkdtemp(prefix='easy-log-'))
+    easy.SessionLog(folder).write('first')
+    second = easy.SessionLog(folder)
+    second.write('second')
+    check('second' in second.path.read_text() and 'first' in (folder / 'session-before.log').read_text(), 'log: this session and the one before')
+    (folder / 'a file').write_text('')
+    easy.SessionLog(folder / 'a file').write('nowhere')
+    check(True, 'log: no place for it is no error')
+    check('PolyForm Noncommercial' in easy.full_texts() and '# Notices' in easy.full_texts(), 'license: the full texts are there')
+
+
+def test_upstream():
+    def valinet(tag, script=None, extra=None, prerelease=False):
+        data = made_up_release(None, tag, BOOT_OLD, script)
+        if extra:
+            import io
+            import zipfile
+            old, out = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+            with zipfile.ZipFile(out, 'w') as new:
+                for name in old.namelist():
+                    content = old.read(name)
+                    if name.endswith('manifest.json'):
+                        manifest = json.loads(content)
+                        manifest['files'].append({'source': 'x', 'target': extra, 'mode': '644', 'sha256': ''})
+                        content = json.dumps(manifest)
+                    new.writestr(name, content)
+            data = out.getvalue()
+        page = [{'tag_name': t, 'prerelease': prerelease and t == tag, 'published_at': '2026-12-24T00:00:00Z',
+                 'assets': [{'name': 'NBT-%s-python.zip' % t}]} for t in (tag, 'v2026.12.13.1-aaaa')]
+        return lambda url, *a: json.dumps(page).encode() if url == easy.RELEASES else data
+    title, report = check_upstream.look(valinet('v2026.12.14.48-bbbb'))
+    check(title is None and 'Nothing to do' in report, 'upstream: a release the app can install')
+    title, report = check_upstream.look(valinet('v2027.1.5.1-cccc', script=b'new'))
+    check('v2027.1.5.1' in title and '**new**' in report and 'v2026.12.13.1' in report, 'upstream: a new installer needs a look')
+    title, report = check_upstream.look(valinet('v2027.1.5.1-cccc'))
+    check(title and 'raising `NEWEST`' in report, 'upstream: only the number has to be raised')
+    title, report = check_upstream.look(valinet('v2026.12.14.48-bbbb', extra='/var/opt/sys/srm.cfg'))
+    check(title and '/var/opt/sys/srm.cfg' in report, 'upstream: files for other places are named')
+
+
+if __name__ == '__main__':
+    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream):
+        test()
+    print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
+    sys.exit(1 if FAILED else 0)

@@ -29,18 +29,24 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
+import webbrowser
 import zipfile
 from collections import deque
 from pathlib import Path, PurePosixPath
 
+import cars
 import nbt_aa_installer as engine
 import nbt_ssh_unlock as unlock
 from nbt_aa_installer import RT_DIR, SLOT_FILE, SLOT_INFO, SLOT_MARK, SLOT_PROVEN, InstallError
 
 TITLE = 'NBT Easy Installer'
 VERSION = '1.0-beta1'                  # of this app; a release of it has the tag easy-v<VERSION>
+HOME = 'https://github.com/fskop123-lab/nbt-aacp'
+APP_RELEASES = 'https://api.github.com/repos/fskop123-lab/nbt-aacp/releases?per_page=30'
+STICK_FILE = 'disable_aacp.txt'        # as valinet's loader looks for it (src/idrive/aa_loader.c)
 LONG = 180                             # seconds: both waits at a restart are about 2 minutes, then it is worth a word
 LATEST = 'https://api.github.com/repos/valinet/nbt-aacp/releases/latest'
 RELEASES = 'https://api.github.com/repos/valinet/nbt-aacp/releases?per_page=100'
@@ -78,8 +84,8 @@ CLUSTERS = [('', 'Detect by itself (normal)'), ('cluster-6wa', 'Always 6WA'), ('
 # (heading, [(what, in bold; the rest)])
 NEEDS = [
     ('Once per car', [
-        ('The original NBT, 2013-2016 F-series.', 'Not CIC, not NBT Evo. To check: Menu > Navigation > press OPTION > '
-         'Navigation system version. The map name has NEXT in it.'),
+        ('The original NBT (iDrive 4), about 2013-2016.', 'Not CIC, not NBT Evo. "Does it work in my car?" tells you in a '
+         'minute.'),
         ('SSH unlocked.', 'Not sure? Just try step 2, it tells you. If it is locked, use "Unlock SSH (first time)".'),
         ('REMOTE_HMI and TERMINAL_UI on in the coding.', 'Not sure? Install first, this app tells you after the restart. '
          'If they are off, turn them on with a coding tool such as E-Sys. This app cannot do that.')]),
@@ -90,9 +96,21 @@ NEEDS = [
         ('A good USB cable for the phone.', 'One that carries data, not only power.')]),
     ('Good to know', [
         ('Experimental, at your own risk.', 'This changes your head unit.'),
-        ('Emergency off switch.', 'A FAT32 USB stick with a file named disable_aacp.txt on it. Plug it in and restart '
-         'iDrive, and nothing of this project is loaded.')]),
+        ('Emergency USB stick.', 'Plugged in while iDrive restarts, it keeps everything of this project switched off. The '
+         'code for it is there, but no car has confirmed it yet: do not rely on it alone.')]),
 ]
+
+# What is proven and what is not: (what, 'yes' tried on a car by us, 'others' owners report it with valinet's own
+# installer, 'no' only on the pretend car of the tests). Change a line only for something seen on a real car.
+TESTED = [
+    ('CarPlay and Android Auto on the original NBT', 'others'),
+    ('Download, check and choice of versions, on Windows', 'yes'),
+    ('Connect, install, restart and the 2-minute check with this app', 'no'),
+    ('Back to previous version, uninstall and save logs with this app', 'no'),
+    ('Unlock SSH with this app', 'no'),
+    ('Emergency USB stick', 'no'),
+]
+TESTED_WORDS = {'yes': 'Tested', 'others': 'Reported by owners', 'no': 'Not on a real car yet'}
 
 
 LICENSE = ('Free for noncommercial use, under the PolyForm Noncommercial License 1.0.0:\n'
@@ -102,7 +120,18 @@ LICENSE = ('Free for noncommercial use, under the PolyForm Noncommercial License
            '(https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)\n\n'
            'This window is an unofficial front end. The car software and the installer in it are by valinet and '
            'contributors: https://github.com/valinet/nbt-aacp\n\n'
-           'The full license and all other credits are in LICENSE and NOTICE.md, next to this app and in that project.')
+           'In this app: Python, Tcl/Tk, paramiko (LGPL 2.1) and the libraries it needs. BMW, CarPlay and Android Auto are '
+           'trademarks of their owners, who have nothing to do with this app.')
+
+
+def full_texts():
+    """LICENSE and NOTICE.md: packed into the .exe, next to this file in the Python version, one folder up in the repository."""
+    here, texts = Path(__file__).resolve().parent, []
+    for name in ('LICENSE', 'NOTICE.md'):
+        found = [p for p in (Path(getattr(sys, '_MEIPASS', here)) / name, here / name, here.parent / name) if p.is_file()]
+        texts.append(found[0].read_text(encoding='utf-8') if found else '%s: see %s/blob/main/%s' % (name, HOME, name))
+    return '\n\n'.join(texts)
+
 
 NOT_LOADED = ('The files are on the head unit, but iDrive did not load them. Most likely REMOTE_HMI and TERMINAL_UI are '
               'not active in the coding: see "What do I need?". Turn them on, then restart iDrive.')
@@ -334,7 +363,7 @@ def get_latest(log, progress=None, cache=None, fetch=fetch):
         fitting = list_releases(fetch)
         if not fitting:
             raise InstallError('The newest version needs a newer NBT Easy Installer. Get that first.')
-        folder, version, _ = get_release(fitting[0], log, progress, cache, fetch)
+        folder, version, _ = get_release(recommended(fitting), log, progress, cache, fetch)
         return folder, version, 'the newest one this app can install'
     return get_release(release, log, progress, cache, fetch)
 
@@ -354,10 +383,33 @@ def list_releases(fetch=fetch):
         found = ask_github(RELEASES, fetch)
     except TROUBLE as exc:
         raise InstallError('The list of versions could not be loaded, it needs internet. %s.' % why(exc))
-    usable = [r for r in found if re.fullmatch(r'v[0-9A-Za-z.\-]+', str(r.get('tag_name', '')))
+    usable = [r for r in found if isinstance(r, dict) and re.fullmatch(r'v[0-9A-Za-z.\-]+', str(r.get('tag_name', '')))
               and version_key(r['tag_name']) >= OLDEST and fits(r['tag_name']) and not r.get('draft')
               and any(str(a.get('name', '')).endswith('-python.zip') for a in r.get('assets', []))]
     return sorted(usable, key=lambda r: version_key(r['tag_name']), reverse=True)
+
+
+def recommended(releases):
+    """The one of list_releases() to take without a wish of one's own: the newest that is not marked as a test version."""
+    return next((r for r in releases if not r.get('prerelease')), releases[0])
+
+
+def app_key(version):
+    """1.0-beta1 < 1.0-beta2 < 1.0 < 1.0.1 < 1.1; None when it is no version of this app."""
+    found = re.fullmatch(r'(\d+)\.(\d+)(?:\.(\d+))?(?:-beta(\d+))?', version)
+    return found and tuple(int(n or 0) for n in found.groups()[:3]) + (int(found.group(4) or 10 ** 6),)
+
+
+def newer_app(fetch=fetch):
+    """The version of a newer release of this app, or None; None too when that cannot be found out now."""
+    try:
+        found = ask_github(APP_RELEASES, fetch)
+        tags = [str(r.get('tag_name', '')) for r in found if isinstance(r, dict) and not r.get('draft')]
+    except Exception:           # only a hint: whatever is wrong with it, the download it comes after goes on
+        return None
+    known = [(app_key(tag[6:]), tag[6:]) for tag in tags if tag.startswith('easy-v') and app_key(tag[6:])]
+    newest = max(known, default=(app_key(VERSION), None))
+    return newest[1] if newest[0] > app_key(VERSION) else None
 
 
 def get_release(release, log, progress=None, cache=None, fetch=fetch):
@@ -401,6 +453,52 @@ def get_release(release, log, progress=None, cache=None, fetch=fetch):
     for kept in cache.glob('*.download'):
         kept.unlink(missing_ok=True)
     return folder, use_release(folder), 'downloaded'
+
+
+def make_stop_stick(drive):
+    """The file valinet's loader looks for at the root of a USB stick: with it nothing of the project is loaded. Only adds
+    this one file. Returns its path."""
+    drive = Path(drive)
+    if not drive.is_dir():
+        raise InstallError('This drive cannot be opened. Is the stick still in?')
+    if drive.resolve() != Path(drive.resolve().anchor) and not os.path.ismount(drive):
+        raise InstallError('That is a folder. Choose the stick itself (its drive letter): the file has to be on the top '
+                           'level of the stick.')
+    system = os.environ.get('SystemDrive')
+    if system and drive.resolve().drive.lower() == system.lower() or drive.resolve() == Path('/'):
+        raise InstallError('That is the drive of this computer, not a USB stick.')
+    if any(re.fullmatch(r'UPD\w*\.BIN', name, re.IGNORECASE) for name in os.listdir(drive)):
+        raise InstallError('There is an update file (UPD...) on this stick, and the car could start it again. Use another '
+                           'stick.')
+    target = drive / STICK_FILE
+    try:
+        with open(target, 'ab') as file:
+            file.flush()
+            os.fsync(file.fileno())
+    except OSError as exc:
+        raise InstallError('The stick could not be written (%s). Is it write-protected?' % (exc.strerror or exc))
+    return target
+
+
+class SessionLog:
+    """What "Show details" shows, kept in a file as well: for when the window is gone. The session before stays too."""
+
+    def __init__(self, folder=None):
+        self.path = Path(folder or cache_dir()) / 'session.log'
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if self.path.is_file():
+                os.replace(self.path, self.path.with_name('session-before.log'))
+            self.write('%s %s, %s' % (TITLE, VERSION, time.strftime('%Y-%m-%d %H:%M')))
+        except OSError:
+            pass
+
+    def write(self, text):
+        try:
+            with open(self.path, 'a', encoding='utf-8') as file:
+                file.write(text + '\n')
+        except OSError:                         # a full disk is no reason to stop an install
+            pass
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -811,6 +909,16 @@ def dark_title(window):
             on = ctypes.c_int(1)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(ctypes.windll.user32.GetParent(window.winfo_id()), 20,
                                                        ctypes.byref(on), ctypes.sizeof(on))
+        except Exception:
+            pass
+
+
+def app_icon(root):
+    """Windows: the app's own icon, from the .exe or from easy.ico next to this file."""
+    if sys.platform == 'win32':
+        try:
+            root.iconbitmap(default=sys.executable if getattr(sys, 'frozen', False) else
+                            str(Path(__file__).with_name('easy.ico')))
         except Exception:
             pass
 
@@ -1264,13 +1372,17 @@ class App:
         root.title('%s %s' % (TITLE, VERSION))
         root.configure(background=UI['side'])
         dark_title(root)
+        app_icon(root)
         self.px, self.fonts, self.images = px, fonts, _ = set_style(root, ttk)
         self.online = None          # the releases on GitHub, once the list was asked for
         self.failed = None          # the step that went wrong last
         self.broken = None          # the tag of a damaged download: step 1 then gets that one again
         self.went_back = False      # the user went back to an older version: do not push the newer one
         self.picked = False         # the version was chosen by hand: then also an older one is the next step
-        self.unlocking = self.needs = None      # those windows, while open
+        self.unlocking = self.needs = self.checking = None      # those windows, while open
+        self.app_out = None         # the version of a newer release of this app, once seen
+        self.kept, self.faults = SessionLog(), set()
+        root.report_callback_exception = self.unexpected
         self.opened = False         # the details were opened by an error, not by hand
         root.columnconfigure(1, weight=1)
         root.rowconfigure(0, weight=1)
@@ -1325,6 +1437,7 @@ class App:
         for text, command, row, column in [
                 ('Cluster and HUD...', self.do_options, 0, 1), ('Back to previous version', self.do_back, 1, 0),
                 ('Save logs', self.do_logs, 1, 1), ('Uninstall', self.do_uninstall, 2, 0),
+                ('Emergency stick...', self.do_stick, 2, 1),
                 ('Unlock SSH (first time)...', self.do_unlock, 0, 0)]:
             button = ttk.Button(extra, text=text, command=command, width=0,
                                 style='Danger.TButton' if text == 'Uninstall' else 'Quiet.TButton')
@@ -1345,8 +1458,11 @@ class App:
 
         self.where = text('bold', 'soft')
         self.where.grid(row=0, column=0, sticky='w')
-        ttk.Button(screen, text='What do I need?', command=self.show_needs, style='Page.TButton').grid(
-            row=0, column=1, sticky='e')
+        top = tk.Frame(screen, background=UI['page'])
+        top.grid(row=0, column=1, sticky='e')
+        ttk.Button(top, text='Does it work in my car?', command=self.show_check, style='Page.TButton').pack(side='left')
+        ttk.Button(top, text='What do I need?', command=self.show_needs, style='Page.TButton').pack(
+            side='left', padx=(px(8), 0))
         self.state = text('state', 'text')
         self.state.grid(row=1, column=0, columnspan=2, sticky='w', pady=(px(4), px(2)))
         self.message = Message(screen, tk, fonts)
@@ -1354,8 +1470,8 @@ class App:
         self.bar = ttk.Progressbar(screen, maximum=1.0)
         self.bar.grid(row=3, column=0, columnspan=2, sticky='ew')
         self.bar.grid_remove()
-        self.help = ttk.Button(screen, text='Unlock SSH...', style='Page.TButton', command=self.do_unlock)
-        self.help.grid(row=3, column=0, columnspan=2, sticky='w')      # only when a locked SSH is the likely reason
+        self.help = ttk.Button(screen, style='Page.TButton')            # offer(): when there is one thing that helps now
+        self.help.grid(row=3, column=0, columnspan=2, sticky='w')
         self.help.grid_remove()
         self.link = Link(screen, tk, px, fonts)
         self.link.canvas.grid(row=4, column=0, columnspan=2, sticky='nsew')
@@ -1378,6 +1494,8 @@ class App:
         self.toggle = ttk.Button(foot, text='Show details', style='Page.TButton',
                                  command=lambda: self.show_details(not self.details.winfo_ismapped()))
         self.toggle.pack(side='left')
+        self.ask_us = ttk.Button(foot, text='Get help', style='Page.TButton', command=self.get_help)
+        self.ask_us.pack(side='left', padx=(px(8), 0))
         self.copy = ttk.Button(foot, text='Copy details', style='Page.TButton', command=self.copy_details)
         self.set_status(0, 'Needs internet. You can do this at home.')
         self.set_status(1, 'ENET cable in, ignition on. Type the password, then click.')
@@ -1397,8 +1515,8 @@ class App:
         if damaged:
             self.need_again(have[0], damaged)
         if not have:
-            self.message.configure(text='You can do this at home, it only needs internet. New here? Read "What do I '
-                                        'need?" first.')
+            self.message.configure(text='You can do this at home, it only needs internet.\nNew here? Start with "Does it '
+                                        'work in my car?", then read "What do I need?".')
         # never lower than the left side needs (with two lines at three of the steps): its last buttons would be cut off
         root.update_idletasks()
         lines = sum(line.winfo_reqheight() for line in self.status)
@@ -1489,6 +1607,34 @@ class App:
                 ('Next: get the newest version.', 'Next: plug the ENET cable into the car and connect.',
                  'Next: install %s.' % (self.release[1] if self.release else ''), 'Next: restart iDrive.')[step])
 
+    def offer(self, text, command):
+        """One button under the message, until the next thing happens."""
+        self.help.configure(text=text, command=command)
+        self.help.grid()
+
+    def unexpected(self, *what):
+        """An error nobody thought of, in something the window did: without this it would go unseen in the .exe."""
+        text = ''.join(traceback.format_exception(*what)).strip()
+        if text in self.faults:                 # the same one again and again, from the clock of the window
+            return
+        self.faults.add(text)
+        self.write('Error: a fault in the window of this app, not in your car.\n' + text)
+        self.message.configure(text='Something in the window of this app went wrong. That is not a fault in your car.\n'
+                                    'Next: click "Get help" and paste the details there.')
+
+    def browse(self, address):
+        self.write('Opening %s' % address)
+        if not webbrowser.open(address):
+            self.message.configure(text='No web browser opened. The address is: %s' % address)
+
+    def get_help(self):
+        """The questions and answers of this project, with the details ready to be pasted."""
+        if self.ask('Get help', 'Your web browser opens the questions of this project on GitHub. Writing there needs a free '
+                    'GitHub account.\n\nThe details of this session are copied: paste them into your question. They have no '
+                    'password in them. Look through them first, everybody can read what you post.', 'Copy and open'):
+            self.copy_details()
+            self.browse(HOME + '/discussions')
+
     def show_details(self, on, by_error=False):
         self.opened = on and by_error
         if on:
@@ -1521,6 +1667,7 @@ class App:
             self.output.insert('end', line + '\n', colour)
         self.output.see('end')
         self.output.configure(state='disabled')
+        self.kept.write(text)
 
     def set_status(self, step, text):
         self.full[step] = text
@@ -1598,10 +1745,13 @@ class App:
             names = {p.name for p in here}
             self.choices += [('get', r, r['tag_name']) for r in self.online if r['tag_name'] not in names]
             self.choices.sort(key=lambda c: version_key(c[2]), reverse=True)
-        lines = []
+        lines, online = [], {r['tag_name']: r for r in self.online or []}
+        best = recommended(self.online)['tag_name'] if self.online else None
         for action, _, name in self.choices:
+            test = online.get(name, {}).get('prerelease')
+            notes = ['recommended'] if name == best else ['test version'] if test else []
             name = name if action == 'list' else name[1:]
-            notes = (['on the car'] if name in there else []) + (['not downloaded'] if action == 'get' else [])
+            notes += (['on the car'] if name in there else []) + (['not downloaded'] if action == 'get' else [])
             lines.append(name + (' (%s)' % ', '.join(notes) if notes else ''))
         self.choice.configure(values=lines, height=min(12, len(lines)))
         now = [i for i, c in enumerate(self.choices) if self.release and c[1] == self.release[0]]
@@ -1676,6 +1826,12 @@ class App:
         """A line for the message when the chosen version came with an installer this app does not know, or ''."""
         return ('\nThis version is newer than this app: get a newer NBT Easy Installer first.'
                 if self.release and newer_installer(self.release[0]) else '')
+
+    def tell_app(self):
+        """A newer release of this app: say so, with a button to its page."""
+        if self.app_out:
+            self.message.configure(text='%s\nThere is a newer version of this app: %s.' % (self.message.text, self.app_out))
+            self.offer('Get the new app', lambda: self.browse(HOME + '/releases'))
 
     def lacks_version(self, text):
         """True, and said so, when an action on the installed version has none: not connected, or nothing installed."""
@@ -1797,7 +1953,7 @@ class App:
                 else:
                     self.message.configure(text=error)
                 if 'never unlocked' in error:
-                    self.help.grid()
+                    self.offer('Unlock SSH...', self.do_unlock)
                 self.write('Error: ' + error)
                 self.show_details(True, by_error=True)
             else:
@@ -1923,11 +2079,103 @@ class App:
                     text(more, 'base', 'soft').grid(row=row + 1, column=1, sticky='w')
                 self.tk.Frame(page, background=UI['page'], height=px(6)).grid(row=row + 2, column=1)
                 row += 3
-        self.ttk.Button(page, text='License and credits', style='Page.TButton', command=self.show_license).grid(
-            row=row, column=1, sticky='w')
+        low = self.tk.Frame(page, background=UI['page'])
+        low.grid(row=row, column=1, sticky='w')
+        self.ttk.Button(low, text='What is tested?', style='Page.TButton', command=self.show_tested).pack(side='left')
+        self.ttk.Button(low, text='License and credits', style='Page.TButton', command=self.show_license).pack(
+            side='left', padx=(px(8), 0))
         self.ttk.Button(page, text='Close', style='Page.TButton', command=window.destroy).grid(
             row=row, column=1, sticky='e')
         self.place(window)
+
+    def show_tested(self):
+        window, px = self.popup('What is tested?'), self.px
+        page = self.tk.Frame(window, background=UI['page'], padx=px(28), pady=px(20))
+        page.pack()
+
+        def text(row, column, line, font, colour, **more):
+            self.tk.Label(page, text=line, font=self.fonts[font], background=UI['page'], foreground=UI[colour], anchor='w',
+                          justify='left', padx=0).grid(row=row, column=column, sticky='w', pady=px(3), **more)
+        text(0, 0, '%s %s' % (TITLE, VERSION), 'title', 'text', columnspan=2)
+        for row, (what, state) in enumerate(TESTED, 1):
+            text(row, 0, what, 'base', 'soft')
+            text(row, 1, TESTED_WORDS[state], 'bold', {'yes': 'ok', 'others': 'soft', 'no': 'bad'}[state], padx=(px(24), 0))
+        text(len(TESTED) + 1, 0, 'Everything is also tried on a pretend car before each version of this app.', 'small',
+             'muted', columnspan=2)
+        self.ttk.Button(page, text='Close', style='Page.TButton', command=window.destroy).grid(
+            row=len(TESTED) + 2, column=1, sticky='e', pady=(px(12), 0))
+        self.place(window)
+
+    def show_check(self):
+        """Which screen has the car, and does it work: the owner reads a line off iDrive, cars.look_up() answers."""
+        if self.checking and self.checking.winfo_exists():
+            self.checking.lift()
+            return
+        tk, px, fonts = self.tk, self.px, self.fonts
+        self.checking = window = self.popup('Does it work in my car?')
+        page = tk.Frame(window, background=UI['page'], padx=px(28), pady=px(20))
+        page.pack()
+
+        def text(line, font, colour, gap=0, **more):
+            label = tk.Label(page, text=line, font=fonts[font], background=UI['page'], foreground=UI[colour], anchor='w',
+                             justify='left', padx=0, wraplength=px(560), **more)
+            label.pack(fill='x', pady=(px(gap), 0))
+            return label
+        text('Look it up in the car', 'title', 'text')
+        text('Ignition on, then on the iDrive screen:', 'base', 'soft', 4)
+        text(cars.WHERE, 'bold', 'text', 2)
+        text('Type the last line of that page here:', 'base', 'soft', 10)
+        said = tk.StringVar(window)
+        entry = self.ttk.Entry(page, textvariable=said, font=fonts['lead'], style='Page.TEntry')
+        entry.pack(fill='x', pady=(px(6), 0))
+        title = text(' ', 'title', 'text', 12)
+        more = text(' ', 'base', 'soft', 2, height=4)
+        more.configure(anchor='nw')
+
+        def show(*_):
+            answer = cars.look_up(said.get())
+            colour = {True: 'ok', False: 'bad', None: 'text'}[answer.good]
+            title.configure(text=answer.title or 'For example: NBT_O16255A', foreground=UI[colour if answer.title else 'muted'])
+            more.configure(text=answer.text)
+        said.trace_add('write', show)
+        show()
+        tk.Frame(page, background=UI['line'], height=1).pack(fill='x', pady=(px(8), px(4)))
+        text('No such line? The three kinds', 'step', 'text', 4)
+        for key, name, years, look, there in cars.FAMILIES:
+            row = tk.Frame(page, background=UI['page'])
+            row.pack(fill='x', pady=(px(8), 0))
+            row.columnconfigure(1, weight=1)
+            for column, line, font, colour in ((0, name, 'bold', 'ok' if key == 'nbt' else 'text'), (1, years, 'base', 'muted')):
+                tk.Label(row, text=line, font=fonts[font], background=UI['page'], foreground=UI[colour], anchor='w',
+                         padx=0).grid(row=0, column=column, sticky='w', padx=(0, px(10)))
+            tk.Label(row, text='%s %s' % (look, there), font=fonts['base'], background=UI['page'], foreground=UI['soft'],
+                     anchor='w', justify='left', padx=0, wraplength=px(560)).grid(row=1, column=0, columnspan=2, sticky='w')
+        low = tk.Frame(page, background=UI['page'])
+        low.pack(fill='x', pady=(px(16), 0))
+        self.ttk.Button(low, text='More about each kind', style='Page.TButton',
+                        command=lambda: self.browse(HOME + '/blob/main/docs/companion/COMPATIBILITY.md')).pack(side='left')
+        self.ttk.Button(low, text='Close', style='Page.TButton', command=window.destroy).pack(side='right')
+        self.place(window)
+        entry.focus_set()
+
+    def do_stick(self):
+        """The emergency stick: one empty file, made here, no car needed."""
+        if not self.ask('Make an emergency stick?', 'Plugged in while iDrive restarts, it is meant to keep everything of this '
+                        'project switched off. Without the stick everything is as before.\n\n- Use a USB stick formatted as '
+                        'FAT32. Nothing on it is deleted.\n- No car has confirmed yet that it works. Try it once while all is '
+                        'well: stick in, restart iDrive, hold BACK. CarPlay / Android Auto must not open.', 'Choose the stick'):
+            return
+        drive = self.files.askdirectory(parent=self.root, title='The USB stick (its drive)')
+        if not drive:
+            return
+        try:
+            target = make_stop_stick(drive)
+        except InstallError as exc:
+            self.show_state('Stick not ready', 'bad', '%s' % exc)
+            return
+        self.write('Written: %s' % target)
+        self.show_state('Emergency stick ready', 'ok', '%s is on it. Eject the stick before you pull it out.\nNext: try it '
+                        'once in the car, while all is well.' % STICK_FILE)
 
     def show_license(self):
         window, px = self.popup('License and credits'), self.px
@@ -1935,7 +2183,23 @@ class App:
         page.pack()
         self.tk.Label(page, text=LICENSE, font=self.fonts['base'], background=UI['page'], foreground=UI['soft'],
                       wraplength=px(500), justify='left', anchor='w', padx=0).pack(fill='x', pady=(0, px(14)))
+        self.ttk.Button(page, text='Full texts', style='Page.TButton', command=self.show_texts).pack(side='left')
         self.ttk.Button(page, text='Close', style='Page.TButton', command=window.destroy).pack(side='right')
+        self.place(window)
+
+    def show_texts(self):
+        """LICENSE and NOTICE.md, which are in the .exe."""
+        window, px = self.popup('License and notices'), self.px
+        window.columnconfigure(0, weight=1)
+        page = self.tk.Text(window, width=100, height=26, wrap='word', font=self.fonts['log'], relief='flat', borderwidth=0,
+                            highlightthickness=0, padx=px(16), pady=px(12), background=UI['page'], foreground=UI['soft'],
+                            selectbackground=UI['accent'], selectforeground=UI['on_accent'])
+        page.grid(row=0, column=0, sticky='nsew')
+        page.insert('1.0', full_texts())
+        page.configure(state='disabled')
+        scroll = self.ttk.Scrollbar(window, style='Page.Vertical.TScrollbar', command=page.yview)
+        scroll.grid(row=0, column=1, sticky='ns')
+        page.configure(yscrollcommand=scroll.set)
         self.place(window)
 
     def do_download(self):
@@ -1949,9 +2213,14 @@ class App:
             if self.car:
                 self.set_status(2, 'Ready to install.')
             self.message.configure(text='%s is on this laptop.\n%s%s' % (result[1], self.then(), self.too_new()))
+            self.tell_app()
+
+        def job():
+            result = get_tagged(again, self.log, self.receiving) if again else get_latest(self.log, self.receiving)
+            self.app_out = newer_app()
+            return result
         self.set_status(0, 'Getting %s again ...' % again.lstrip('v') if again else 'Looking for the newest version ...')
-        self.work(0, (lambda: get_tagged(again, self.log, self.receiving)) if again else
-                  (lambda: get_latest(self.log, self.receiving)), done)
+        self.work(0, job, done)
 
     def do_connect(self):
         if self.busy:           # Enter in the password box while a job runs: it still needs the login

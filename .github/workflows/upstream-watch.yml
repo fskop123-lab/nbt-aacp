@@ -1,0 +1,45 @@
+# Once a week: did valinet publish a release the Easy Installer cannot install yet? Then it opens one issue that says what
+# to do. It changes no code and publishes nothing. The app itself needs no such thing: it asks for releases on every click.
+# In a fork GitHub keeps scheduled workflows off until somebody turns them on under Actions.
+name: upstream-watch
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Look at valinet's releases
+        id: look
+        run: |
+          python -m pip install --quiet "paramiko>=3.4,<4"
+          python installer/check_upstream.py --github
+
+      - name: One issue for it, unless there is one
+        if: steps.look.outputs.title != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: ${{ steps.look.outputs.title }}
+        run: |
+          if [ "$(gh api "repos/$GH_REPO" --jq .has_issues)" != true ]; then
+            echo "::warning::$TITLE (issues are off in this repository, so this is only said here)"
+          elif gh api "repos/$GH_REPO/issues?state=all&per_page=100" --jq '.[].title' | grep -Fxq "$TITLE"; then
+            echo "There is an issue already."
+          else
+            gh issue create --title "$TITLE" --body-file report.md
+          fi

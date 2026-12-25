@@ -40,6 +40,7 @@ jobs:
         run: |
           python installer/test_nbt_easy.py
           python installer/test_nbt_ssh_unlock.py
+          python installer/test_companion.py
 
       - name: Tests of the window (no car)
         shell: bash
@@ -66,14 +67,39 @@ jobs:
         shell: pwsh
         run: ./installer/build_easy_windows.ps1 -Python (Get-Command python).Source
 
-      - name: Upload the Windows .exe
-        uses: actions/upload-artifact@v6
+      # the finished .exe, as somebody gets it: does it start, and what does it look like on Windows?
+      - name: Start the .exe
+        shell: pwsh
+        run: |
+          $app = Start-Process installer/dist/NBT-Easy-Installer.exe -PassThru
+          $log = "$env:LOCALAPPDATA\nbt-easy-installer\session.log"
+          foreach ($i in 1..60) { Start-Sleep 1; if ((Test-Path $log) -and (Get-Process NBT-Easy-Installer -EA 0 | Where-Object MainWindowTitle)) { break } }
+          Start-Sleep 3
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $area = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$PWD\on-windows.png")
+          $open = Get-Process NBT-Easy-Installer -EA 0 | Where-Object MainWindowTitle
+          "After $i seconds: '$($open.MainWindowTitle)'"
+          if (-not $open) { throw 'The .exe did not open its window' }
+          Get-Content $log
+          Get-Process NBT-Easy-Installer | Stop-Process
+
+      - name: Upload the picture
+        if: always()
+        uses: actions/upload-artifact@v7
         with:
-          name: NBT-Easy-Installer-exe-${{ github.run_number }}
-          path: |
-            installer/dist/NBT-Easy-Installer.exe
-            installer/dist/LICENSE
-            installer/dist/NOTICE.md
+          name: on-windows-${{ github.run_number }}
+          path: on-windows.png
+          if-no-files-found: ignore
+
+      # archive: false: the .exe itself, not a zip around it. For testing; people get it from the release page
+      - name: Upload the Windows .exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: installer/dist/NBT-Easy-Installer.exe
+          archive: false
           if-no-files-found: error
 
       - name: Package the Python version (any OS)
@@ -81,12 +107,12 @@ jobs:
         run: |
           name="NBT-Easy-Installer-python"
           mkdir -p "release/$name"
-          cp installer/nbt_easy.py installer/nbt_aa_installer.py installer/nbt_ssh_unlock.py \
-             installer/requirements.txt installer/README.md LICENSE NOTICE.md "release/$name/"
+          cp installer/nbt_easy.py installer/cars.py installer/easy.ico installer/nbt_aa_installer.py \
+             installer/nbt_ssh_unlock.py installer/requirements.txt installer/README.md LICENSE NOTICE.md "release/$name/"
           (cd release && python -m zipfile -c "$name.zip" "$name")
 
       - name: Upload the Python version
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: NBT-Easy-Installer-python-${{ github.run_number }}
           path: release/NBT-Easy-Installer-python.zip
@@ -114,7 +140,9 @@ jobs:
           version=$(sed -nE "s/^VERSION = '([0-9A-Za-z.-]+)'.*/\1/p" installer/nbt_easy.py)
           test -n "$version"
           mkdir out
-          cp built/*-exe-*/NBT-Easy-Installer.exe built/*-python-*/NBT-Easy-Installer-python.zip LICENSE NOTICE.md out/
+          cp "$(find built -name NBT-Easy-Installer.exe)" "$(find built -name NBT-Easy-Installer-python.zip)" out/
           (cd out && sha256sum NBT-Easy-Installer.exe NBT-Easy-Installer-python.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release create "easy-v$version" out/* --draft --prerelease --target "$GITHUB_SHA" \
+          # not marked as a pre-release, though it is a beta: GitHub leaves those out of releases/latest, where the
+          # download button of the front page points
+          gh release create "easy-v$version" out/* --draft --latest --target "$GITHUB_SHA" \
             --title "NBT Easy Installer $version" --notes-file installer/RELEASE_NOTES.md

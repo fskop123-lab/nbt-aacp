@@ -23,7 +23,7 @@ from test_nbt_easy import BOOT_NEW, BOOT_OLD, FAILED, PASSWORD, check, made_up_r
 from test_nbt_ssh_unlock import UnlockCar  # noqa: E402
 
 OLD, NEW = 'v2026.12.9.17-aaaa1111', 'v2026.12.14.48-bbbb2222'
-REAL = {name: getattr(easy, name) for name in ('get_latest', 'get_tagged', 'list_releases', 'get_release', 'wait_until_good')}
+REAL = {name: getattr(easy, name) for name in ('get_latest', 'get_tagged', 'list_releases', 'get_release', 'wait_until_good', 'newer_app')}
 
 
 class Window:
@@ -36,7 +36,7 @@ class Window:
             easy.unpack(made_up_release(self.cache, tag, BOOT_NEW if tag == NEW else BOOT_OLD), self.cache / tag)
         if damage:
             self.damage(damage)
-        for name in ('get_latest', 'get_tagged', 'list_releases'):
+        for name in ('get_latest', 'get_tagged', 'list_releases', 'newer_app'):
             setattr(easy, name, functools.partial(REAL[name], fetch=fetch))
         easy.get_release = lambda release, log, progress=None, cache=None, fetch=fetch: REAL['get_release'](
             release, log, progress, cache, fetch)
@@ -443,12 +443,78 @@ def test_questions():
     w.close('questions')
 
 
+def test_helpers():
+    """What needs no car: the check of the car, the emergency stick, help, a newer app, a fault in the window."""
+    w = Window(here=(), fetch=base.github(NEW, made_up_release(None, NEW, BOOT_NEW)))
+    app, opened = w.app, []
+    easy.webbrowser.open = lambda address: opened.append(address) or True
+
+    def inside(widget, kind):
+        return [c for child in widget.winfo_children() for c in ([child] if child.winfo_class() == kind else []) + inside(child, kind)]
+    app.show_check()
+    app.show_check()
+    w.wait(0.1)
+    check(len(w.windows()) == 1, 'check: one window, however often it is asked for')
+    window = w.windows()[0]
+    entry = inside(window, 'TEntry')[0]
+    for said, answer in (('NBT_O16255A', 'Yes, this works'), ('premium', 'This looks like a CIC')):
+        entry.delete(0, 'end')
+        entry.insert(0, said)
+        w.wait(0.05)
+        check(answer in [label['text'] for label in inside(window, 'Label')], 'check: %s' % answer)
+    inside(window, 'TButton')[0].invoke()
+    check(opened == [easy.HOME + '/blob/main/docs/companion/COMPATIBILITY.md'], 'check: more about each kind')
+    window.destroy()
+
+    stick = tempfile.mkdtemp(prefix='easy-window-stick-')
+    app.files = type('Files', (), {'askdirectory': staticmethod(lambda **k: stick)})
+    app.do_stick()
+    check(w.title == 'Stick not ready' and 'That is a folder' in w.text, 'stick: a folder is not a stick')
+    real, os.path.ismount = os.path.ismount, lambda path: True
+    app.do_stick()
+    os.path.ismount = real
+    check(w.title == 'Emergency stick ready' and os.listdir(stick) == ['disable_aacp.txt'], 'stick: ready')
+
+    app.show_tested()
+    app.show_texts()
+    w.wait(0.1)
+    check(len(w.windows()) == 2, 'tested, full texts: open')
+    for window in w.windows():
+        window.destroy()
+    app.get_help()
+    check(opened[-1] == easy.HOME + '/discussions' and w.root.clipboard_get().startswith(easy.TITLE), 'help: the details are copied, the page opens')
+
+    easy.newer_app = lambda fetch=None: '9.0'
+    w.step(1)
+    check(w.title == 'Downloaded' and 'newer version of this app: 9.0' in w.text and app.help.winfo_ismapped(), 'a newer app: said after the download')
+    app.help.invoke()
+    check(opened[-1] == easy.HOME + '/releases', 'a newer app: its page opens')
+    w.connect()
+    check(not app.help.winfo_ismapped(), 'a newer app: the button goes with the next step')
+
+    app.online = [{'tag_name': 'v2026.12.14.40-cccc', 'prerelease': True}, {'tag_name': NEW}, {'tag_name': OLD}]
+    app.refresh()
+    lines = app.choice['values']
+    check('recommended' in lines[0] and NEW[1:] in lines[0] and 'test version' in lines[1] and 'not downloaded' in lines[2],
+          'versions: which is recommended, which a test %s' % (lines,))
+
+    for _ in range(3):
+        try:
+            raise ValueError('made up')
+        except ValueError:
+            app.unexpected(*sys.exc_info())
+    log = app.output.get('1.0', 'end')
+    check(log.count('a fault in the window') == 1 and 'Get help' in w.text, 'a fault in the window: said, and once')
+    check('made up' in app.kept.path.read_text() and PASSWORD not in app.kept.path.read_text(), 'the session log: has it, and no password')
+    w.close('helpers')
+
+
 if __name__ == '__main__':
     # The closed windows stay in memory. Else Python may clear one away in a thread of the next, which then waits a second
     # for each of its pictures. The app has one window and Tk's own loop, so no such wait.
     gc.disable()
     tests = {f.__name__[5:]: f for f in (test_order, test_any_order, test_damaged, test_lost, test_waits,
-                                         test_newer_installer, test_unlock, test_unlock_closed_early, test_questions)}
+                                         test_newer_installer, test_unlock, test_unlock_closed_early, test_questions, test_helpers)}
     for name in sys.argv[1:] or tests:
         tests[name]()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
