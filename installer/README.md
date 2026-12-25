@@ -97,15 +97,18 @@ the third installs from the terminal (`--slot a` / `--slot b` the slot);
 ## The Easy Installer (beginner, one window)
 
 `nbt_easy.py` is an unofficial, simpler front end for people who just want CarPlay without the command line. One window,
-four steps — **Download** (gets valinet's newest official release from GitHub and checks its SHA-256), **Connect**,
-**Install**, **Restart** — plus cluster/HUD options, back to the previous version, Save logs and Uninstall. All of these
-go through `nbt_aa_installer.py` and its safety check, so they change nothing outside the project's two folders. The one
-exception is separate: **Unlock SSH (first time)**, below, stores a setting of the head unit itself. The app builds no car
-software and bundles no payload; it downloads the official release.
+four steps: **Download** (gets valinet's newest official release this app can install and checks its SHA-256), **Connect**,
+**Install**, **Restart**. Around them: does it work in my car, cluster/HUD options, back to the previous version, save logs,
+uninstall, get help. What goes to the car goes through `nbt_aa_installer.py` and its safety check, so it changes nothing outside
+the project's two folders. The one exception is separate: **Unlock SSH (first time)**, below, stores a setting of the head unit
+itself. The app builds no car software and bundles none.
 
-It installs with its own copy of `nbt_aa_installer.py`, never with the one in the download. When a release comes with a
-version of that file the app does not know (`INSTALLERS` in `nbt_easy.py`), it says so and asks before it installs. After
-merging a new `nbt_aa_installer.py` from valinet, add its hash there; `test_nbt_easy.py` fails until you do.
+What is tested in a car and what is not: `TESTED` in `nbt_easy.py`, in the app under "What do I need?", and on the
+[front page](https://github.com/fskop123-lab/nbt-aacp).
+
+It installs with its own copy of `nbt_aa_installer.py`, never with the one in the download. Releases that need another way to
+install (`NEWEST`) are not offered. When one comes with a version of that file the app does not know (`INSTALLERS`), it says so and
+asks before it installs. What to do when valinet changes his installer: [../docs/companion/UPDATING.md](../docs/companion/UPDATING.md).
 
 A download that breaks off goes on from where it was, by itself or at the next click; what is there is in
 `<tag>.<checksum>.download` next to the versions until it is complete and checked. When a step on the car goes wrong, the
@@ -113,12 +116,13 @@ app says what that means for the car (`Stages` and the `left_...` functions in `
 steps in `nbt_aa_installer.py` makes certain, so read those again after merging a new one. `test_lost` pulls the cable at
 each stage and restarts the pretend car to see whether it was true.
 
-Run it: `pip install "paramiko>=3.4,<4"` then `python nbt_easy.py`. A ready-to-run Windows `.exe` and a Python zip are
-built by the **easy-installer** GitHub Action (`.github/workflows/easy-installer.yml`) and attached to each run as
-artifacts — no QNX toolchain or secrets needed, so it runs on a fork. To build locally: `installer/build_easy_windows.ps1`
-(Windows `.exe`) or `installer/build_easy_mac.sh` (macOS app). Pass on `LICENSE` and `NOTICE.md` with the app: the license
-asks for it. Tests, without a car: `test_nbt_easy.py`, `test_nbt_ssh_unlock.py` and `test_nbt_easy_window.py` (this one
-opens the real window and clicks through it).
+Run it: `pip install "paramiko>=3.4,<4"` then `python nbt_easy.py`. The **easy-installer** GitHub Action
+(`.github/workflows/easy-installer.yml`) tests it, builds the Windows `.exe` (one file, nothing to unpack) and a Python zip,
+starts the `.exe` once on Windows, and attaches both to the run. No QNX toolchain or secrets needed, so it runs on a fork. To
+build locally: `installer/build_easy_windows.ps1` (Windows) or `installer/build_easy_mac.sh` (macOS). `LICENSE` and `NOTICE.md`
+go with the app, because the license asks for it: they are inside the `.exe` under "License and credits".
+
+Working on it, with the tests: [../AGENTS.md](../AGENTS.md).
 
 ### Unlock SSH (first time, one button)
 

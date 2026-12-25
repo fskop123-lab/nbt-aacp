@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Before you share an idea, search the existing [ideas](https://github.com/valinet/nbt-aacp/discussions/categories/ideas). If it is already there, add your thoughts to it instead.
+        Before you share an idea, search the existing [ideas](https://github.com/fskop123-lab/nbt-aacp/discussions/categories/ideas). If it is already there, add your thoughts to it instead.
         Ideas we agree on become issues.
 
   - type: textarea

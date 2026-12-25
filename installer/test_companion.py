@@ -30,15 +30,19 @@ def test_cars():
         'O16255A': ('nbt', None, 'Does the line'), 'Z19001A': ('nbt', None, 'Does the line'),
         # everything else is never a yes
         'NBTevo_P17502I': ('evo', False, ''), 'NBTEVO_O16255A': ('evo', False, ''), 'Road Map Europe EVO 2022-1': ('evo', False, ''),
-        'Road Map Europe PREMIUM 2020': ('cic', False, ''), 'CIC': ('cic', False, ''), 'Road Map Europe MOTION 2019': ('other', False, ''),
-        'Road Map Europe ROUTE 2020': ('other', False, ''), 'EntryNav2': ('other', False, ''), 'ID6': ('evo', False, ''),
+        'Road Map Europe PREMIUM 2020': ('cic', False, ''), 'CIC': ('cic', False, ''), 'Road Map Europe MOTION 2019': ('other', False, 'This looks like the small CIC'),
+        'iDrive 4': ('nbt', None, 'Most likely an NBT'), 'ID4': ('nbt', None, ''), 'NBTevo ID4': ('evo', False, ''),
+        'ID3': ('cic', False, ''), 'iDrive 3': ('cic', False, ''), 'CIC MID': ('other', False, ''), 'iDrive 7': ('other', False, ''),
+        'Road Map Europe WAY 2024-1': ('other', False, 'This looks like an EntryNav2'), 'NBTevo_Y21432J': ('evo', False, ''),
+        'Road Map Europe LIVE 2023': ('other', False, ''), 'CCC': ('other', False, ''), 'M-ASK': ('other', False, ''),
+        'Road Map Europe ROUTE 2020': ('other', False, 'This looks like an EntryNav'), 'EntryNav2': ('other', False, ''), 'ID6': ('evo', False, ''),
     }
     wrong = [(said, cars.look_up(said)) for said, (key, good, title) in wanted.items()
              if cars.look_up(said)[:2] != (key, good) or not cars.look_up(said).title.startswith(title)]
     check(not wrong, 'cars: %d answers %s' % (len(wanted), wrong))
     check('Legacy (F6)' in cars.look_up('NBT_B13322A').text and 'Legacy' not in cars.look_up('NBT_O16255A').text,
           'cars: the sound setting only where owners needed it')
-    check(all(re.fullmatch(r'[A-Z]\d{5}[A-Z]', v) for v in cars.NBT) and [f[0] for f in cars.FAMILIES] == ['nbt', 'cic', 'evo'],
+    check(all(re.fullmatch(r'[A-Z]\d{5}[A-Z]', v) for v in cars.NBT) and [f[0] for f in cars.FAMILIES] == ['nbt', 'cic', 'evo', 'other'],
           'cars: the table is in order')
 
 
@@ -123,8 +127,32 @@ def test_upstream():
     check(title and '/var/opt/sys/srm.cfg' in report, 'upstream: files for other places are named')
 
 
+def test_texts():
+    """What the app, the front page and the other pages say has to agree."""
+    root = HERE.parent
+    front = (root / '.github/README.md').read_text(encoding='utf-8')
+    table = re.findall(r'^\| (.+) \| (%s) \|$' % '|'.join(map(re.escape, easy.TESTED_WORDS.values())), front, re.M)
+    check(table == [(what, easy.TESTED_WORDS[state]) for what, state in easy.TESTED], 'texts: "What is tested" is the same on the front page')
+    check('/releases/latest/download/NBT-Easy-Installer.exe' in front and '## Help' in front, 'texts: what the app and people look for is there')
+    pages = [root / '.github/README.md', root / 'AGENTS.md', root / 'installer/RELEASE_NOTES.md', *(root / 'docs/companion').glob('*.md')]
+    gone = []
+    for page in pages:
+        for link in re.findall(r'(?:\]\(|src=")([^)"\s]+)', page.read_text(encoding='utf-8')):
+            target, _, part = link.partition('#')
+            if link.startswith('http') or not target:
+                continue
+            file = root / target[1:] if target.startswith('/') else page.parent / target
+            if not file.exists() or part and '## ' + part.replace('-', ' ') not in file.read_text(encoding='utf-8').lower():
+                gone.append((page.name, link))
+    check(not gone, 'texts: every link in the repository leads somewhere %s' % gone)
+    own = set(re.findall(re.escape(easy.HOME) + r'/blob/main/([\w./-]+)', (HERE / 'nbt_easy.py').read_text(encoding='utf-8')))
+    own |= set(re.findall(r"HOME \+ '/blob/main/([\w./-]+)'", (HERE / 'nbt_easy.py').read_text(encoding='utf-8')))
+    check(own and all((root / p).is_file() for p in own), 'texts: the pages the app opens are there %s' % sorted(own))
+    check('**%d.%d.%d.%d**' % easy.NEWEST in (root / 'docs/companion/UPDATING.md').read_text(encoding='utf-8'), 'texts: UPDATING.md names the release the app stops at')
+
+
 if __name__ == '__main__':
-    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream):
+    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream, test_texts):
         test()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
     sys.exit(1 if FAILED else 0)

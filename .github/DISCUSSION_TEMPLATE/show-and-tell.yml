@@ -1,0 +1,59 @@
+labels: ["compatibility"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Did it work in your car? Tell others, also when it did not: that helps just as much.
+        Everybody can read this. No VIN, no number plate in a photo.
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did it go
+      options:
+        - Works
+        - Works, with something missing
+        - Does not work
+    validations:
+      required: true
+
+  - type: input
+    id: car
+    attributes:
+      label: Car and year
+      placeholder: F10 535i, 2013
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Last line of Menu > Navigation > OPTION > Navigation system version
+      placeholder: NBT_O16255A
+    validations:
+      required: true
+
+  - type: input
+    id: versions
+    attributes:
+      label: Version of the app, and of what it installed
+      placeholder: 1.0-beta1, 2026.12.14.48
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: used
+    attributes:
+      label: What did you use in the app
+      options:
+        - label: Find my car, Install, Restart
+        - label: Unlock SSH (first time)
+        - label: Back to previous version
+        - label: Uninstall
+        - label: Emergency stick
+
+  - type: textarea
+    id: more
+    attributes:
+      label: Phone, and anything else worth knowing

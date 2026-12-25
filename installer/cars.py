@@ -22,19 +22,32 @@ ALPINE = ('ALB095', 'ALB1166', 'N135675')
 # key: 'nbt', 'cic', 'evo', 'other' or '' (not known); good: True (this app is for it), None (cannot tell), False
 Answer = namedtuple('Answer', 'key good title text')
 
-# The three families as tabs of the window: (key, name, years, how to tell, what there is for it)
+# The kinds of screens the window explains: (key, name, years, how to tell, in short, what there is for it)
 FAMILIES = [
-    ('nbt', 'NBT', 'iDrive 4, about 2012-2016',
-     'The map name has NEXT in it, and the last line starts with NBT_.',
-     'This app is for it.'),
-    ('cic', 'CIC', 'iDrive 3, about 2009-2013',
-     'The map name has PREMIUM in it.',
-     'Not in this app yet. Other free projects bring CarPlay and Android Auto to the CIC with the wide screen, from a '
-     'USB stick. They are experimental too, and need some preparation.'),
-    ('evo', 'NBT Evo', 'iDrive 5 and 6, about 2015-2020',
-     'The map name has EVO in it.',
-     'Not in this app. Many of these cars can have CarPlay from BMW itself: ask a dealer, or look in the '
-     'ConnectedDrive store.'),
+    ('nbt', 'NBT', 'iDrive 4, about 2012-2016', 'NEXT in the map name, or a line that starts with NBT_.', 'This app is for it.', ''),
+    ('cic', 'CIC', 'iDrive 3, about 2009-2013', 'PREMIUM in the map name.', 'Not in this app yet.',
+     'Not in this app yet. With the wide screen, other free projects bring CarPlay and Android Auto from a USB stick: '
+     'very new, and they need some preparation. With the small 6.5" screen it is not possible.'),
+    ('evo', 'NBT Evo', 'iDrive 5 and 6, about 2014-2020', 'EVO in the map name, or a line that starts with NBTevo_.',
+     'Not in this app.',
+     'Not in this app. Many of these cars can have CarPlay from BMW itself: ask a dealer, or look in the ConnectedDrive '
+     'store.'),
+    ('other', 'All others', '', 'ROUTE, WAY, MOTION, MOVE or LIVE in the map name.', 'Not in this app.', ''),
+]
+
+# Map names of the other head units: (word, what it is, what there is for it)
+OTHERS = [
+    ('WAY', 'This looks like an EntryNav2', 'Another head unit than the NBT. There are other free projects for it, this app '
+     'does not work on it.'),
+    ('ROUTE', 'This looks like an EntryNav', 'Another head unit than the NBT. As far as we know nobody has CarPlay or Android '
+     'Auto running on it yet.'),
+    (r'MOTION|MOVE|CIC ?MID|CHAMP\w*', 'This looks like the small CIC', 'The one with the 6.5" screen. It cannot show video, so CarPlay '
+     'and Android Auto are not possible on it.'),
+    ('LIVE|MGU|ID ?[78]|IDRIVE ?[78]', 'This looks like iDrive 7 or newer', 'Many of these cars have CarPlay and Android Auto '
+     'from BMW already. This app does not work on them.'),
+    ('CCC|M ?ASK', 'This is an older iDrive', 'We know of no free project for it. This app does not work on it.'),
+    (r'ENTRY\w*|PROFESSIONAL|BUSINESS', 'Not an original NBT', 'This app only works on the NBT, where the map name has NEXT in '
+     'it. Do not install it on this car.'),
 ]
 
 WHERE = 'Menu > Navigation > OPTION > Navigation system version'
@@ -51,13 +64,14 @@ def look_up(text):
     said = ' '.join(re.sub(r'[^0-9A-Z_]+', ' ', text.upper()).split())
     if not said:
         return Answer('', None, '', '')
-    if re.search(r'EVO|\bID ?[56]\b|IDRIVE ?[56]\b', said):
-        return Answer('evo', False, 'This looks like an NBT Evo', family('evo')[4])
-    if re.search(r'\bCIC|PREMIUM', said):
-        return Answer('cic', False, 'This looks like a CIC', family('cic')[4])
-    if re.search(r'\b(MOTION|MOVE|ROUTE|WAY|ENTRY\w*|CHAMP\w*|CCC|MGU|LIVE|PROFESSIONAL|BUSINESS)\b', said) and 'NEXT' not in said:
-        return Answer('other', False, 'Not an original NBT',
-                      'This app only works on the NBT, where the map name has NEXT in it. Do not install it on this car.')
+    if re.search(r'EVO(?!L)|\bID ?[56]\b|IDRIVE ?[56]\b', said):
+        return Answer('evo', False, 'This looks like an NBT Evo', family('evo')[5])
+    if re.search(r'\bCIC(?! ?MID)|PREMIUM|IDRIVE ?3\b|\bID ?3\b', said):
+        return Answer('cic', False, 'This looks like a CIC', family('cic')[5])
+    if 'NEXT' not in said:
+        for words, title, text_ in OTHERS:
+            if re.search(r'\b(%s)\b' % words, said):
+                return Answer('other', False, title, text_)
     if any(re.search(r'(\b|_)%s\b' % a, said) for a in ALPINE):
         return Answer('nbt', True, 'Yes, this should work',
                       'An NBT made by Alpine. Two owners reported it working so far, so you would be one of the first.')
@@ -78,7 +92,10 @@ def look_up(text):
             return Answer('nbt', True, 'Most likely yes', 'Nobody has reported on %s yet, but NBT software of %d works for '
                           'others.%s' % (name, year, ' ' + F6_HINT if year == 2013 else ''))
         return unknown()
-    if re.search(r'\bNEXT\b|(\b|_)NBT\b|\bIDRIVE ?4\b|\bID4\b', said):
+    if re.search(r'\bIDRIVE ?4\b|\bID ?4\b', said) and 'NEXT' not in said:      # early NBT Evo have those menus too
+        return Answer('nbt', None, 'Most likely an NBT', 'But some NBT Evo have iDrive 4 too, and this app is not for those. '
+                      'Type the last line of that page: it has to start with NBT_.')
+    if re.search(r'\bNEXT\b|(\b|_)NBT\b', said):
         return Answer('nbt', True, 'Right screen', 'That is an original NBT. Type the last line of that page too, it starts '
                       'with NBT_: then you see whether your version was reported.')
     return unknown()

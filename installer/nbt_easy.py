@@ -1628,12 +1628,12 @@ class App:
             self.message.configure(text='No web browser opened. The address is: %s' % address)
 
     def get_help(self):
-        """The questions and answers of this project, with the details ready to be pasted."""
-        if self.ask('Get help', 'Your web browser opens the questions of this project on GitHub. Writing there needs a free '
+        """The help of this project, with the details ready to be pasted."""
+        if self.ask('Get help', 'Your web browser opens the help of this project on GitHub. Asking there needs a free '
                     'GitHub account.\n\nThe details of this session are copied: paste them into your question. They have no '
                     'password in them. Look through them first, everybody can read what you post.', 'Copy and open'):
             self.copy_details()
-            self.browse(HOME + '/discussions')
+            self.browse(HOME + '#help')
 
     def show_details(self, on, by_error=False):
         self.opened = on and by_error
@@ -2124,7 +2124,7 @@ class App:
         text('Look it up in the car', 'title', 'text')
         text('Ignition on, then on the iDrive screen:', 'base', 'soft', 4)
         text(cars.WHERE, 'bold', 'text', 2)
-        text('Type the last line of that page here:', 'base', 'soft', 10)
+        text('Type the last line of that page here, or the map name:', 'base', 'soft', 10)
         said = tk.StringVar(window)
         entry = self.ttk.Entry(page, textvariable=said, font=fonts['lead'], style='Page.TEntry')
         entry.pack(fill='x', pady=(px(6), 0))
@@ -2140,8 +2140,8 @@ class App:
         said.trace_add('write', show)
         show()
         tk.Frame(page, background=UI['line'], height=1).pack(fill='x', pady=(px(8), px(4)))
-        text('No such line? The three kinds', 'step', 'text', 4)
-        for key, name, years, look, there in cars.FAMILIES:
+        text('Which screen is it?', 'step', 'text', 4)
+        for key, name, years, look, there, _ in cars.FAMILIES:
             row = tk.Frame(page, background=UI['page'])
             row.pack(fill='x', pady=(px(8), 0))
             row.columnconfigure(1, weight=1)

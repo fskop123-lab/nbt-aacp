@@ -1,0 +1,56 @@
+labels: ["question"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Questions about the **NBT Easy Installer** and help when it is stuck. In the app, click **Get help**: it copies the details to paste below.
+        Something about CarPlay or Android Auto itself, once it is installed (sound, wireless, cluster)? Look at [valinet's guide](https://github.com/valinet/nbt-aacp#troubleshooting) first.
+        Everybody can read this. No VIN, no phone numbers, no number plate in a photo.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happens
+      description: What did you click, and what does the app say?
+    validations:
+      required: true
+
+  - type: input
+    id: car
+    attributes:
+      label: Car and year
+      placeholder: F10 535i, 2013
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Last line of Menu > Navigation > OPTION > Navigation system version
+      placeholder: NBT_O16255A
+    validations:
+      required: true
+
+  - type: dropdown
+    id: step
+    attributes:
+      label: Which step
+      options:
+        - 1 Download
+        - 2 Connect
+        - 3 Install
+        - 4 Restart
+        - Unlock SSH
+        - Back to previous version, or uninstall
+        - Before I start
+        - Something else
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Details from the app
+      description: Get help copies them. Look through them before you post.
+      render: text

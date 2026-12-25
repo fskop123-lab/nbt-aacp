@@ -483,7 +483,7 @@ def test_helpers():
     for window in w.windows():
         window.destroy()
     app.get_help()
-    check(opened[-1] == easy.HOME + '/discussions' and w.root.clipboard_get().startswith(easy.TITLE), 'help: the details are copied, the page opens')
+    check(opened[-1] == easy.HOME + '#help' and w.root.clipboard_get().startswith(easy.TITLE), 'help: the details are copied, the page opens')
 
     easy.newer_app = lambda fetch=None: '9.0'
     w.step(1)
