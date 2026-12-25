@@ -146,6 +146,37 @@ def test_upstream():
     check(title and 'packed in a new way' in title and 'v2026.12.13.1' in report, 'upstream: packed in a new way, said and no crash')
 
 
+def test_every_order():
+    """Nothing runs, and any mix of files in the two slots: a version that is known to run is never written over, unless
+    both are (then the older one, as always)."""
+    kinds = {'empty': (), 'half': ('unproven',), 'crashed': (easy.MAIN_PLUGIN, 'unproven'), 'crashed later': (easy.MAIN_PLUGIN, 'unproven', 'proven'),
+             'never ran': (easy.MAIN_PLUGIN,), 'good': (easy.MAIN_PLUGIN, 'proven')}
+    real, wrong, count, went = easy.engine.install, [], 0, []
+    easy.engine.install = lambda nbt, log, slot=None: went.append(slot)
+    try:
+        for selected in ('a', 'b', None):
+            for info in ('none', 'disabled', None):
+                for a in kinds:
+                    for b in kinds:
+                        files = {'%s/slot-%s/%s' % (easy.RT_DIR, s, name) for s, kind in (('a', a), ('b', b)) for name in kinds[kind]}
+                        text = {easy.engine.SLOT_FILE: selected, easy.SLOT_INFO: info and 'running=%s\nselected=none' % info}
+
+                        def run(command, check=True):
+                            path = command.split("'")[1]
+                            if command.startswith('test -e'):
+                                return (0 if path in files else 1), b'', b''
+                            return 0, (text[path] or '').encode(), b''
+                        easy.install_version(type('Nbt', (), {'run': staticmethod(run)}), print)
+                        first = selected or 'a'
+                        target = went.pop() or first            # valinet's rule when nothing runs
+                        here, count = {'a': a, 'b': b}, count + 1
+                        if here[target] == 'good' and not (a == b and target != first):
+                            wrong.append((selected, info, a, b, target))
+    finally:
+        easy.engine.install = real
+    check(count == 324 and not wrong, 'install: %d mixes of slots, a good version is never written over %s' % (count, wrong[:3]))
+
+
 def test_private():
     home, easy.Path.home = Path.home, staticmethod(lambda: PureWindowsPath('C:\\Users\\Jan Muster'))
     try:
@@ -154,6 +185,7 @@ def test_private():
                 (r"[Errno 13] no: 'C:\\Users\\Jan Muster\\AppData\\x'", r"[Errno 13] no: '~\\AppData\\x'"),
                 (r'in C:\Users\Jan Muster\Downloads', r'in ~\Downloads'), (r'c:\users\JANMUS~1\AppData\Temp', r'~\AppData\Temp'),
                 ('E:/UPD45678.part, UPD45678.bin', 'E:/UPD......part, UPD......bin'), ('VIN WBA' + 'FR9C50BC' + '123456', 'VIN (VIN)'),
+                (r'C:\Users\Jan Musterfrau\x, C:\Users\Jan Musterfrau', r'~\x, C:\Users\Jan Musterfrau'),
                 ('Slot A (2026.12.14.48-be19f03d)\nE:/disable_aacp.txt', 'Slot A (2026.12.14.48-be19f03d)\nE:/disable_aacp.txt')):
             check(easy.private(text) == wanted, 'private: %s' % easy.private(text))
     finally:
@@ -185,7 +217,7 @@ def test_texts():
 
 
 if __name__ == '__main__':
-    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream, test_private, test_texts):
+    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream, test_every_order, test_private, test_texts):
         test()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
     sys.exit(1 if FAILED else 0)

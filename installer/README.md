@@ -49,8 +49,9 @@ If iDrive does not come up properly, a **USB stick** (FAT32) switches this proje
 named `disable_aacp.txt` at its root (its content does not matter; Windows Explorer, when it hides extensions, shows it
 as `disable_aacp`), plug the stick into the car's USB port and restart iDrive. While the stick is in, nothing of this
 project is loaded (no page, no service), whatever else is set. The stick is only looked at, never written to. Take it
-out and restart: everything is as before. Not tried in the car yet: whether the NBT has mounted the stick
-(`/fs/usb0`) by the time iDrive loads the plugin.
+out and restart: everything is as before. Take it out before you install as well: the NBT Easy Installer notices the
+stick, valinet's own installer does not, and can then write over the version you have. Not tried in the car yet: whether
+the NBT has mounted the stick (`/fs/usb0`) by the time iDrive loads the plugin.
 
 ## What is written to the NBT
 

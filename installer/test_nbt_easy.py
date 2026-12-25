@@ -71,6 +71,7 @@ class FakeCar(paramiko.ServerInterface):
         self.prefix = self.root.as_posix()
         self.prove_after, self.system, self.coded = prove_after, system, coded
         self.crash = set()            # slots whose start goes wrong
+        self.blind = False            # True: the stick is mounted too late, the loader does not see it
         self.sent, self.boots = [], 0
         self.cut = None               # words of a command at which the cable comes out; put_back() ends that
         for folder in ('var/opt/hmi/data/rw/Plugins', 'opt/mm/lib/cinemo', 'opt/mm/bin', 'opt/sys/lib'):
@@ -99,7 +100,7 @@ class FakeCar(paramiko.ServerInterface):
             self.load()
 
     def load(self):
-        if (self.at(easy.STICK_PLACES[0]) / easy.STICK_FILE).exists() or (self.at(engine.RT_DIR) / 'disabled').exists():
+        if (self.at(easy.STICK_PLACES[0]) / easy.STICK_FILE).exists() and not self.blind or (self.at(engine.RT_DIR) / 'disabled').exists():
             self.at(engine.SLOT_INFO).write_text('running=disabled\nselected=none\n')
             return
         slot_file = self.at(engine.SLOT_FILE)

@@ -448,6 +448,64 @@ def test_stick_in():
     w.close('stick in')
 
 
+def test_only_good_one():
+    """Whatever the order: an install never writes over the one version that is known to run."""
+    fetch = base.github(NEW, made_up_release(None, NEW, BOOT_NEW))
+    w = Window(here=(OLD,), fetch=fetch)
+    app, car = w.app, w.car
+    slot = lambda s: car.at('%s/slot-%s' % (engine.RT_DIR, s))
+    good = lambda: (slot('a') / 'version').read_text().startswith(OLD[1:]) and (slot('a') / 'proven').exists()
+    w.connect()
+    w.step(3)
+    w.step(4)
+    car.blind = True
+    car.stick(True)
+    w.step(4)
+    check(w.title == 'Emergency stick did not work' and 'Do not count on the stick' in w.text and app.car['running'] == 'a',
+          'a stick the car does not see: said, not "all good"')
+    car.stick(False)
+    car.blind = False
+    w.step(4)
+    check(w.title == 'Ready to use' or 'All good' in w.text, 'without the stick: all good again')
+
+    car.coded = False                                   # iDrive loads no plugin any more: nothing says what runs
+    car.restart()
+    w.connect()
+    w.step(1)
+    w.step(3)
+    check(good() and (slot('b') / 'version').read_text().startswith(NEW[1:]), 'nothing runs: installed next to the good one')
+    car.coded = True
+    car.stick(True)
+    car.restart()                                       # the new one never ran
+    w.connect()
+    w.step(3)
+    check(good() and (slot('b') / 'version').read_text().startswith(NEW[1:]), 'installed again before it ever ran: the good one stays')
+    car.stick(False)
+    car.crash = {'b'}
+    w.step(4)
+    check(app.car['running'] == 'a' and 'went back to' in w.text, 'the new one crashes: the good one runs')
+    car.stick(True)
+    car.restart()
+    w.connect()
+    check('Installed: %s, but switched off' % OLD[1:] in w.text, 'the new one crashed, stick in: the good one is named')
+    app.picked_version((app.release[0], app.release[1]))
+    check(w.lit() == [3] and 'install' in w.title.lower() and 'Ready to install' in w.text, 'stick in, another version chosen: heading and text agree %s' % w.title)
+    w.close('only good one')
+
+    w = Window(here=(OLD,))
+    app, car = w.app, w.car
+    car.crash = {'a'}
+    w.connect()
+    w.step(3)
+    w.step(4)
+    check('crashed at its first start' in w.text and 'uninstall' in w.text, 'the only version crashed: said at once, not after 10 minutes')
+    w.connect()
+    check('does not start it' in w.text and w.lit() == [3], 'the only version crashed: said %s' % w.text)
+    w.do(app.do_uninstall)
+    check('Removed' in w.text and not car.at(engine.RT_DIR).exists(), 'the only version crashed: it can be uninstalled')
+    w.close('the only version crashed')
+
+
 def test_questions():
     """The app's own question window, and the ones to read."""
     w = Window()
@@ -557,7 +615,7 @@ if __name__ == '__main__':
     gc.disable()
     tests = {f.__name__[5:]: f for f in (test_order, test_any_order, test_damaged, test_lost, test_waits,
                                          test_newer_installer, test_unlock, test_unlock_closed_early, test_questions, test_helpers,
-                                         test_stick_in)}
+                                         test_stick_in, test_only_good_one)}
     for name in sys.argv[1:] or tests:
         tests[name]()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
