@@ -408,6 +408,46 @@ def test_unlock_closed_early():
     w.close('unlock closed early')
 
 
+def test_stick_in():
+    """The emergency stick is in: the app sees it, and an install does not write over the only version there is."""
+    fetch = base.github(NEW, made_up_release(None, NEW, BOOT_NEW))
+    w = Window(here=(OLD,), fetch=fetch)
+    app, car = w.app, w.car
+    slot = lambda s: car.at('%s/slot-%s' % (engine.RT_DIR, s))
+    w.connect()
+    w.step(3)
+    w.step(4)
+    check('is running' in w.text and w.lit() == [], 'stick in: first a car where all is well')
+    car.stick(True)
+    w.step(4)
+    check(w.title == 'Emergency stick is in' and 'So the stick works' in w.text and 'take the emergency stick out' in w.text
+          and app.car['off'] == 'stick' and w.lit() == [4], 'stick in: the restart says so, at once')
+    check(not app.opened and 'failed' not in ' '.join(row['title']['text'] for row in app.rows), 'stick in: not shown as an error')
+    w.connect()
+    check('switched off by the emergency stick' in w.text and 'Next: take the emergency stick out' in w.text, 'stick in: connecting says so too')
+    w.step(1)
+    check(w.lit() == [4], 'stick in: first out with it, then the update')
+    w.step(3)
+    check('Take it out before you restart' in w.asked[-1][1], 'stick in: the install reminds of it')
+    check((slot('a') / 'version').read_text().startswith(OLD[1:]) and (slot('a') / 'proven').exists()
+          and (slot('b') / 'version').read_text().startswith(NEW[1:]), 'stick in: the new version goes next to the one that is there')
+    check('take the emergency stick out' in w.text, 'stick in: and what is next')
+    w.step(4)
+    check('stick out first' in w.asked[-1][1] and w.title == 'Emergency stick is in', 'stick in: still in, said again')
+    car.stick(False)
+    w.connect()
+    check('until iDrive starts again' in w.text and 'Next: restart iDrive' in w.text, 'stick out: only a restart is missing')
+    w.step(4)
+    check('is running' in w.text and app.car['running'] == 'b' and app.car['off'] is None and w.lit() == [], 'stick out: the new version runs')
+    (car.at(engine.RT_DIR) / 'disabled').touch()        # what an uninstall leaves that broke off
+    w.step(4)
+    check(w.title == 'Switched off' and 'install again, or uninstall' in w.text and w.lit() == [3], 'switched off: install or uninstall')
+    w.step(3)
+    w.step(4)
+    check('is running' in w.text, 'switched off: the install switches it on again')
+    w.close('stick in')
+
+
 def test_questions():
     """The app's own question window, and the ones to read."""
     w = Window()
@@ -472,8 +512,9 @@ def test_helpers():
     check(w.title == 'Stick not ready' and 'That is a folder' in w.text, 'stick: a folder is not a stick')
     real, os.path.ismount = os.path.ismount, lambda path: True
     system, os.environ['SystemDrive'] = os.environ.get('SystemDrive', ''), 'Q:'
+    kind, easy.drive_kind = easy.drive_kind, lambda drive: (2, 'FAT32')
     app.do_stick()
-    os.path.ismount, os.environ['SystemDrive'] = real, system
+    os.path.ismount, os.environ['SystemDrive'], easy.drive_kind = real, system, kind
     check(w.title == 'Emergency stick ready' and os.listdir(stick) == ['disable_aacp.txt'], 'stick: ready')
 
     app.show_tested()
@@ -515,7 +556,8 @@ if __name__ == '__main__':
     # for each of its pictures. The app has one window and Tk's own loop, so no such wait.
     gc.disable()
     tests = {f.__name__[5:]: f for f in (test_order, test_any_order, test_damaged, test_lost, test_waits,
-                                         test_newer_installer, test_unlock, test_unlock_closed_early, test_questions, test_helpers)}
+                                         test_newer_installer, test_unlock, test_unlock_closed_early, test_questions, test_helpers,
+                                         test_stick_in)}
     for name in sys.argv[1:] or tests:
         tests[name]()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')

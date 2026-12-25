@@ -13,12 +13,25 @@ import io
 import json
 import os
 import sys
+import urllib.request
 import zipfile
 
 import nbt_easy as easy
 
+TODO = 'Until then the app keeps offering the release above, so nobody gets stuck. What to do: docs/companion/UPDATING.md'
 
-def look(fetch=easy.fetch):
+
+def ask(url):
+    """As easy.fetch, but known to GitHub where it runs there: machines without a name are often turned away."""
+    token = os.environ.get('GITHUB_TOKEN')
+    if not token or not url.startswith('https://api.github.com/'):      # only there, never to a download page
+        return easy.fetch(url)
+    question = urllib.request.Request(url, headers={'User-Agent': 'nbt-easy-installer', 'Authorization': 'Bearer ' + token})
+    with urllib.request.urlopen(question, timeout=30) as answer:
+        return answer.read()
+
+
+def look(fetch=ask):
     """(title or None when nothing is to be done, the report as Markdown)"""
     releases = [r for r in easy.ask_github(easy.RELEASES, fetch) if isinstance(r, dict) and not r.get('draft')
                 and easy.version_key(str(r.get('tag_name', '')))]
@@ -31,21 +44,23 @@ def look(fetch=easy.fetch):
     if not package:
         return 'valinet %s has no -python.zip' % tag, '\n\n'.join(lines + ['The app cannot use a release without it.'])
     data = fetch(easy.DOWNLOADS + tag + '/' + package['name'])
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
-        names = [n for n in archive.namelist() if 'payload/' not in n and n.endswith('nbt_aa_installer.py')]
-        known = bool(names) and hashlib.sha256(archive.read(names[0]).replace(b'\r\n', b'\n')).hexdigest() in easy.INSTALLERS
-        manifest = json.loads(archive.read(next(n for n in archive.namelist() if n.endswith('payload/manifest.json'))))
-    outside = [f['target'] for f in manifest.get('files', [])
-               if not f['target'].startswith(('{slot}/', easy.RT_DIR + '/', easy.engine.PLUGIN_DIR + '/'))]
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = [n for n in archive.namelist() if 'payload/' not in n and n.endswith('nbt_aa_installer.py')]
+            known = bool(names) and hashlib.sha256(archive.read(names[0]).replace(b'\r\n', b'\n')).hexdigest() in easy.INSTALLERS
+            manifest = json.loads(archive.read([n for n in archive.namelist() if n.endswith('payload/manifest.json')][0]))
+        outside = [f['target'] for f in manifest['files']
+                   if not f['target'].startswith(('{slot}/', easy.RT_DIR + '/', easy.engine.PLUGIN_DIR + '/'))]
+    except (zipfile.BadZipFile, ValueError, LookupError, TypeError, AttributeError) as exc:
+        return 'valinet %s is packed in a new way' % tag, '\n\n'.join(lines + [
+            'This check cannot read it (%s: %s), so the app cannot either.' % (type(exc).__name__, exc), TODO])
     lines += ['Its nbt_aa_installer.py: %s' % ('known to the app' if known else '**new**, not in `INSTALLERS`'),
               'Files for places the app does not know: %s' % (', '.join('`%s`' % t for t in outside) or 'none')]
     if known and not outside and easy.fits(tag):
         return None, '\n\n'.join(lines + ['Nothing to do.'])
     if known and not outside:
         lines.append('The installer did not change: raising `NEWEST` in `installer/nbt_easy.py` is enough.')
-    return 'valinet %s needs a look before the app can install it' % tag, '\n\n'.join(
-        lines + ['Until then the app keeps offering the release above, so nobody gets stuck. What to do: '
-                 'docs/companion/UPDATING.md'])
+    return 'valinet %s needs a look before the app can install it' % tag, '\n\n'.join(lines + [TODO])
 
 
 def main():

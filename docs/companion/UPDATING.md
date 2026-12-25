@@ -32,6 +32,7 @@ This only reports, on purpose. Taking over a new way to write to a car is a deci
    - `Stages` and the `left_...` functions in `nbt_easy.py`: what a broken cable means for the car at each moment
    - `wait_until_good`: how the app knows that the new version runs
    - `go_back` and `previous_slot`: the way back
+   - `switched_off` and `install_version`: how the app sees the emergency stick, and which slot it then installs into
    - `OPTIONS`: which files the car's `boot.sh` looks for
    - `NEEDS` and the front page, if the car needs something else than before
 4. **Refresh the versions owners reported** in `installer/cars.py` from valinet's `docs/COMPATIBILITY.md`, with the date in

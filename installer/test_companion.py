@@ -3,12 +3,14 @@
 The compatibility answers (cars.py), a newer version of the app, the emergency stick, the session log, and the check for
 new releases of valinet (check_upstream.py).
 """
+import io
 import json
 import os
 import re
 import sys
 import tempfile
-from pathlib import Path
+import zipfile
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cars  # noqa: E402
@@ -24,7 +26,10 @@ def test_cars():
         'NBT_O16255A': ('nbt', True, 'Yes'), ' nbt_l15184a ': ('nbt', True, 'Yes'), 'NBT L15184A': ('nbt', True, 'Yes'),
         'NBT\\_O16255A': ('nbt', True, 'Yes'), 'Road Map EUROPE Next 2022-1 NBT_O16255A': ('nbt', True, 'Yes'),
         'NBT_J14275A': ('nbt', True, 'Most likely'), 'NBT_C12341I': ('nbt', True, 'Partly'), 'NBT_E12999I': ('nbt', True, 'Partly'),
-        'Road Map EUROPE EAST Next 2022-1': ('nbt', True, 'Right screen'), 'HU_NBT': ('nbt', True, 'Right screen'),
+        'Road Map EUROPE EAST Next 2022-1': ('nbt', True, 'Right screen'), 'HU_NBT': ('nbt', None, 'Most likely an NBT'),
+        'NBT Evolution': ('evo', False, ''), 'NBT EVOLUTION 2017': ('evo', False, ''), 'NBT 2': ('evo', False, ''), 'NBT-2': ('evo', False, ''),
+        'NBT2': ('evo', False, ''), 'HU_NBT2': ('evo', False, ''), 'NBT i-Drive 6': ('evo', False, ''), 'NBT iDrive v6': ('evo', False, ''),
+        'NBT 2016': ('nbt', None, ''), 'NBT_016255A': ('nbt', True, 'Yes, this works'), '016255A': ('nbt', None, 'Does the line'),
         'NBT_Z19001A': ('', None, 'Not rec'), 'hello': ('', None, 'Not rec'), 'F10': ('', None, 'Not rec'), '': ('', None, ''),
         # the same number without what stands before it: could be another head unit
         'O16255A': ('nbt', None, 'Does the line'), 'Z19001A': ('nbt', None, 'Does the line'),
@@ -68,9 +73,20 @@ def test_stick():
     check(fails(lambda: easy.make_stop_stick(stick / 'gone'), 'cannot be opened'), 'stick: pulled out')
     check(fails(lambda: easy.make_stop_stick(Path(stick.anchor) if os.name != 'nt' else os.environ['SystemDrive'] + '\\'),
                 'drive of this computer'), 'stick: the drive of this computer is refused')
-    real, system = os.path.ismount, os.environ.get('SystemDrive')
+    if os.name == 'nt':
+        check(easy.drive_kind(os.environ['SystemDrive'] + '\\') == (3, 'NTFS'), 'stick: Windows tells what a drive is')
+    real, system, kind = os.path.ismount, os.environ.get('SystemDrive'), easy.drive_kind
     os.path.ismount, os.environ['SystemDrive'] = lambda path: True, 'Q:'        # as if it were another drive
     try:
+        for told, word in (((3, 'NTFS'), 'drive of this computer'), ((4, ''), 'network drive'), ((2, 'EXFAT'), 'needs FAT32'), ((2, 'NTFS'), 'needs FAT32')):
+            easy.drive_kind = lambda drive, told=told: told
+            check(fails(lambda: easy.make_stop_stick(stick), word) and not (stick / 'disable_aacp.txt').exists(), 'stick: refused, %s %s' % told)
+        easy.drive_kind = lambda drive: (2, 'FAT32')
+        listdir, os.listdir = os.listdir, lambda path: (_ for _ in ()).throw(PermissionError(13, 'no'))
+        try:
+            check(fails(lambda: easy.make_stop_stick(stick), 'could not be read'), 'stick: cannot be read')
+        finally:
+            os.listdir = listdir
         target = easy.make_stop_stick(stick)
         check(target == stick / 'disable_aacp.txt' and target.is_file() and (stick / 'holiday.jpg').read_bytes() == b'x',
               'stick: the file is on it, the rest untouched')
@@ -78,7 +94,7 @@ def test_stick():
         (stick / 'upd12345.bin').write_bytes(b'x')
         check(fails(lambda: easy.make_stop_stick(stick), 'update file'), 'stick: not one with an update file on it')
     finally:
-        os.path.ismount = real
+        os.path.ismount, easy.drive_kind = real, kind
         if system:
             os.environ['SystemDrive'] = system
     loader = HERE.parent / 'src' / 'idrive' / 'aa_loader.c'
@@ -99,19 +115,19 @@ def test_log():
 
 
 def test_upstream():
-    def valinet(tag, script=None, extra=None, prerelease=False):
+    def valinet(tag, script=None, extra=None, prerelease=False, manifest=True):
         data = made_up_release(None, tag, BOOT_OLD, script)
-        if extra:
-            import io
-            import zipfile
+        if extra or not manifest:
             old, out = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
             with zipfile.ZipFile(out, 'w') as new:
                 for name in old.namelist():
                     content = old.read(name)
                     if name.endswith('manifest.json'):
-                        manifest = json.loads(content)
-                        manifest['files'].append({'source': 'x', 'target': extra, 'mode': '644', 'sha256': ''})
-                        content = json.dumps(manifest)
+                        if not manifest:
+                            continue
+                        told = json.loads(content)
+                        told['files'].append({'source': 'x', 'target': extra, 'mode': '644', 'sha256': ''})
+                        content = json.dumps(told)
                     new.writestr(name, content)
             data = out.getvalue()
         page = [{'tag_name': t, 'prerelease': prerelease and t == tag, 'published_at': '2026-12-24T00:00:00Z',
@@ -125,6 +141,23 @@ def test_upstream():
     check(title and 'raising `NEWEST`' in report, 'upstream: only the number has to be raised')
     title, report = check_upstream.look(valinet('v2026.12.14.48-bbbb', extra='/var/opt/sys/srm.cfg'))
     check(title and '/var/opt/sys/srm.cfg' in report, 'upstream: files for other places are named')
+
+    title, report = check_upstream.look(valinet('v2027.1.6.1-dddd', manifest=False))
+    check(title and 'packed in a new way' in title and 'v2026.12.13.1' in report, 'upstream: packed in a new way, said and no crash')
+
+
+def test_private():
+    home, easy.Path.home = Path.home, staticmethod(lambda: PureWindowsPath('C:\\Users\\Jan Muster'))
+    try:
+        for text, wanted in (
+                ('saved: C:/Users/Jan Muster/Desktop/x.zip', 'saved: ~/Desktop/x.zip'),
+                (r"[Errno 13] no: 'C:\\Users\\Jan Muster\\AppData\\x'", r"[Errno 13] no: '~\\AppData\\x'"),
+                (r'in C:\Users\Jan Muster\Downloads', r'in ~\Downloads'), (r'c:\users\JANMUS~1\AppData\Temp', r'~\AppData\Temp'),
+                ('E:/UPD45678.part, UPD45678.bin', 'E:/UPD......part, UPD......bin'), ('VIN WBA' + 'FR9C50BC' + '123456', 'VIN (VIN)'),
+                ('Slot A (2026.12.14.48-be19f03d)\nE:/disable_aacp.txt', 'Slot A (2026.12.14.48-be19f03d)\nE:/disable_aacp.txt')):
+            check(easy.private(text) == wanted, 'private: %s' % easy.private(text))
+    finally:
+        easy.Path.home = home
 
 
 def test_texts():
@@ -152,7 +185,7 @@ def test_texts():
 
 
 if __name__ == '__main__':
-    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream, test_texts):
+    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream, test_private, test_texts):
         test()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
     sys.exit(1 if FAILED else 0)

@@ -25,6 +25,8 @@ jobs:
 
       - name: Look at valinet's releases
         id: look
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python -m pip install --quiet "paramiko>=3.4,<4"
           python installer/check_upstream.py --github
@@ -38,7 +40,10 @@ jobs:
         run: |
           if [ "$(gh api "repos/$GH_REPO" --jq .has_issues)" != true ]; then
             echo "::warning::$TITLE (issues are off in this repository, so this is only said here)"
-          elif gh api "repos/$GH_REPO/issues?state=all&per_page=100" --jq '.[].title' | grep -Fxq "$TITLE"; then
+            exit
+          fi
+          titles=$(gh api "repos/$GH_REPO/issues?state=all&per_page=100" --jq '.[].title')     # stops here when that fails
+          if grep -Fxq "$TITLE" <<<"$titles"; then
             echo "There is an issue already."
           else
             gh issue create --title "$TITLE" --body-file report.md

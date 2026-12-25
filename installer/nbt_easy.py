@@ -46,7 +46,8 @@ TITLE = 'NBT Easy Installer'
 VERSION = '1.0-beta1'                  # of this app; a release of it has the tag easy-v<VERSION>
 HOME = 'https://github.com/fskop123-lab/nbt-aacp'
 APP_RELEASES = 'https://api.github.com/repos/fskop123-lab/nbt-aacp/releases?per_page=30'
-STICK_FILE = 'disable_aacp.txt'        # as valinet's loader looks for it (src/idrive/aa_loader.c)
+STICK_FILE = 'disable_aacp.txt'        # as valinet's loader looks for it (src/idrive/aa_loader.c), in these places:
+STICK_PLACES = ('/fs/usb0', '/fs/usb1')
 LONG = 180                             # seconds: both waits at a restart are about 2 minutes, then it is worth a word
 LATEST = 'https://api.github.com/repos/valinet/nbt-aacp/releases/latest'
 RELEASES = 'https://api.github.com/repos/valinet/nbt-aacp/releases?per_page=100'
@@ -455,6 +456,17 @@ def get_release(release, log, progress=None, cache=None, fetch=fetch):
     return folder, use_release(folder), 'downloaded'
 
 
+def drive_kind(drive):
+    """(Windows' number for the kind of drive: 2 a stick, 3 a drive in the computer, 4 a network drive, 5 a CD; how it is
+    formatted, '' when Windows does not say). None where there is no Windows."""
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+    windows, root, name = ctypes.windll.kernel32, Path(drive).resolve().anchor, ctypes.create_unicode_buffer(64)
+    told = windows.GetVolumeInformationW(root, None, 0, None, None, None, name, len(name))
+    return windows.GetDriveTypeW(root), name.value.upper() if told else ''
+
+
 def make_stop_stick(drive):
     """The file valinet's loader looks for at the root of a USB stick: with it nothing of the project is loaded. Only adds
     this one file. Returns its path."""
@@ -467,7 +479,18 @@ def make_stop_stick(drive):
     system = os.environ.get('SystemDrive')
     if system and drive.resolve().drive.lower() == system.lower() or drive.resolve() == Path('/'):
         raise InstallError('That is the drive of this computer, not a USB stick.')
-    if any(re.fullmatch(r'UPD\w*\.BIN', name, re.IGNORECASE) for name in os.listdir(drive)):
+    kind, formatted = drive_kind(drive) or (2, '')
+    if kind != 2:
+        raise InstallError('Windows says that is not a USB stick, but %s. Choose the stick.' % (
+            {3: 'a drive of this computer', 4: 'a network drive', 5: 'a CD or DVD'}.get(kind, 'something else')))
+    if formatted not in ('', 'FAT32', 'FAT'):
+        raise InstallError('This stick is formatted as %s, and the car needs FAT32. In Windows Explorer: right-click the '
+                           'stick > Format > FAT32. That deletes what is on it.' % formatted)
+    try:
+        names = os.listdir(drive)
+    except OSError as exc:
+        raise InstallError('The stick could not be read (%s). Is it still in?' % (exc.strerror or exc))
+    if any(re.fullmatch(r'UPD\w*\.BIN', name, re.IGNORECASE) for name in names):
         raise InstallError('There is an update file (UPD...) on this stick, and the car could start it again. Use another '
                            'stick.')
     target = drive / STICK_FILE
@@ -478,6 +501,17 @@ def make_stop_stick(drive):
     except OSError as exc:
         raise InstallError('The stick could not be written (%s). Is it write-protected?' % (exc.strerror or exc))
     return target
+
+
+def private(text):
+    """text without the name of the Windows account and without digits of the VIN: people post what they see here."""
+    home = str(Path.home())
+    if len(home) > 3:
+        for way in {home, home.replace('\\', '\\\\'), home.replace('\\', '/')}:
+            text = re.sub(re.escape(way), '~', text, flags=re.IGNORECASE)
+    text = re.sub(r'[A-Z]:[\\/]+Users[\\/]+[^\\/:*?"<>|\r\n]+(?=[\\/])', '~', text, flags=re.IGNORECASE)
+    text = re.sub(r'\bUPD\d{5}(?!\d)', 'UPD.....', text, flags=re.IGNORECASE)     # often the last digits of the VIN
+    return re.sub(r'\b(?:WB[ASXY]|WMW|5UX|5YM|4US|3MW)[A-HJ-NPR-Z0-9]{14}\b', '(VIN)', text, flags=re.IGNORECASE)
 
 
 class SessionLog:
@@ -566,7 +600,23 @@ def read_car(nbt):
             versions[slot] = text.strip().split('\n')[0] or 'unknown version'
     if selected != running and selected in versions and exists(nbt, '%s/slot-%s/%s' % (RT_DIR, selected, SLOT_MARK)):
         del versions[selected]          # half written, or it crashed: iDrive does not start it, so neither offer that
-    return {'running': running, 'selected': selected, 'versions': versions}
+    return {'running': running, 'selected': selected, 'versions': versions, 'off': None if running else switched_off(nbt)}
+
+
+# Why the loader started nothing on purpose: (what step 2 says, what to do now)
+OFF = {
+    'stick': ('switched off by the emergency stick', 'take the emergency stick out, then restart iDrive'),
+    'file': ('switched off, as after an uninstall that was not finished', 'install again, or uninstall'),
+    'over': ('switched off until iDrive starts again', 'restart iDrive'),
+}
+
+
+def switched_off(nbt):
+    """A key of OFF, or None: the loader says of this start that it was told to load nothing (aa_loader.c, info())."""
+    if 'running=disabled' not in nbt.run("cat '%s'" % SLOT_INFO, check=False)[1].decode('ascii', 'replace'):
+        return None
+    return ('stick' if any(exists(nbt, '%s/%s' % (place, STICK_FILE)) for place in STICK_PLACES) else
+            'file' if exists(nbt, '%s/disabled' % RT_DIR) else 'over')
 
 
 def exists(nbt, path):
@@ -578,9 +628,21 @@ def describe(car):
         return 'Connected. Nothing installed yet.'
     now = car['running'] or car['selected']
     text = 'Connected. Installed: %s' % car['versions'].get(now, 'nothing')
+    if car['off']:
+        return '%s, but %s.' % (text, OFF[car['off']][0])
     if car['selected'] != now and car['selected'] in car['versions']:
         text += ' (restart iDrive to start %s)' % car['versions'][car['selected']]
     return text
+
+
+def install_version(nbt, log):
+    """valinet's install, next to the version that is there. By itself it writes next to the one that RUNS: with the
+    emergency stick in none does, and it would write over the one that is there."""
+    selected, slot = engine.slot_state(nbt)[1], None
+    here = '%s/slot-%s/' % (RT_DIR, selected)
+    if switched_off(nbt) and exists(nbt, here + MAIN_PLUGIN) and not exists(nbt, here + SLOT_MARK):
+        slot = 'b' if selected == 'a' else 'a'
+    engine.install(nbt, log, slot=slot)
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -629,6 +691,16 @@ def write_options(nbt, log, wanted):
     return (set(wanted) & known) != on
 
 
+class SwitchedOff(RuntimeError):
+    """iDrive is back and was told to load nothing. Nothing went wrong."""
+
+    def __init__(self, car):
+        off, self.car = car['off'], car
+        self.title = 'Emergency stick is in' if off == 'stick' else 'Switched off'
+        super().__init__('iDrive is back, without CarPlay / Android Auto: %s.%s\nNext: %s.' % (
+            OFF[off][0], ' So the stick works.' if off == 'stick' else '', OFF[off][1]))
+
+
 def wait_until_good(connect, say, clock=time.monotonic, sleep=time.sleep, down_limit=150, limit=600,
                     load_limit=240):
     """After a restart: wait for the head unit to go, come back, and mark the version as proven. connect() returns an
@@ -643,6 +715,8 @@ def wait_until_good(connect, say, clock=time.monotonic, sleep=time.sleep, down_l
                 back = back or clock()
                 car = read_car(nbt)
                 running, wanted = car['running'], car['selected']
+                if car['off']:
+                    raise SwitchedOff(car)
                 if running and running != wanted:
                     raise RuntimeError('The new version did not start, so the head unit went back to %s by itself. '
                                        'Save the logs and report it.' % car['versions'].get(running, 'the old one'))
@@ -1603,6 +1677,8 @@ class App:
     def then(self):
         """The line that says what comes next, for after a step."""
         step = self.next_step()
+        if self.car and self.car['off'] and self.car['versions'] and step:
+            return 'Next: %s.' % OFF[self.car['off']][1]
         return ('Nothing left to do.' if step is None else
                 ('Next: get the newest version.', 'Next: plug the ENET cable into the car and connect.',
                  'Next: install %s.' % (self.release[1] if self.release else ''), 'Next: restart iDrive.')[step])
@@ -1652,14 +1728,12 @@ class App:
     def copy_details(self):
         system = 'Windows build %d' % sys.getwindowsversion().build if sys.platform == 'win32' else sys.platform
         text = '%s %s, %s\n%s\n' % (TITLE, VERSION, system, self.output.get('1.0', 'end').strip())
-        home = str(Path.home())                 # people post this: without the name of their account
-        if len(home) > 3:
-            text = re.sub(re.escape(home), '~', text, flags=re.IGNORECASE)
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
         self.copy.configure(text='Copied')
 
     def write(self, text):
+        text = private(text)
         self.output.configure(state='normal')
         colour = 'bad' if text.startswith('Error: ') else ''
         for line in text.split('\n'):
@@ -1723,6 +1797,8 @@ class App:
             return 0
         if not self.car:
             return 1
+        if self.car['off'] and self.car['versions']:
+            return 2 if self.car['off'] == 'file' else 3
         if not self.up_to_date():
             return 2
         return 3 if self.car['running'] != self.car['selected'] else None
@@ -2163,7 +2239,8 @@ class App:
         if not self.ask('Make an emergency stick?', 'Plugged in while iDrive restarts, it is meant to keep everything of this '
                         'project switched off. Without the stick everything is as before.\n\n- Use a USB stick formatted as '
                         'FAT32. Nothing on it is deleted.\n- No car has confirmed yet that it works. Try it once while all is '
-                        'well: stick in, restart iDrive, hold BACK. CarPlay / Android Auto must not open.', 'Choose the stick'):
+                        'well: stick in, then step 4 here. This window says whether it worked.\n- Take it out again after '
+                        'that, and restart iDrive.', 'Choose the stick'):
             return
         drive = self.files.askdirectory(parent=self.root, title='The USB stick (its drive)')
         if not drive:
@@ -2274,6 +2351,8 @@ class App:
                         '- You accept that this is experimental and at your own risk.' + (
                             '\n- It replaces %s, which is waiting for a restart.' % waiting
                             if waiting and waiting != version else '') + (
+                            '\n- The emergency stick is in the car. Take it out before you restart iDrive.'
+                            if car['off'] == 'stick' else '') + (
                             '\n\nThis version is newer than this app, which may not install it right. Safer: cancel and '
                             'get a newer NBT Easy Installer, or use valinet\'s own installer.' if new else ''),
                         'Install anyway' if new else 'Install', careful=new):
@@ -2296,9 +2375,10 @@ class App:
             self.set_status(2, 'Done. The old version is still there if you want it back.'
                             if previous_slot(self.car) else 'Done.')
             self.set_status(3, 'Now restart iDrive.')
-            self.message.configure(text='%s is on the car, but does not run yet.\nNext: restart iDrive.' % self.release[1])
+            self.message.configure(text='%s is on the car, but does not run yet.\n%s' % (
+                self.release[1], self.then() if self.car['off'] else 'Next: restart iDrive.'))
         self.set_status(2, 'Starting ...')
-        self.work(2, self.with_car(lambda nbt: engine.install(nbt, log), stages.left), done)
+        self.work(2, self.with_car(lambda nbt: install_version(nbt, log), stages.left), done)
 
     def restart_only(self):
         """A restart with no version of this project to wait for: not connected (then through the car's gateway, without
@@ -2326,7 +2406,9 @@ class App:
             self.restart_only()
             return
         if not self.ask('Restart iDrive?', '- The new version checks itself for 2 minutes after that.\n'
-                        '- Leave the ignition on and do not lock the car until this window says it is done.', 'Restart'):
+                        '- Leave the ignition on and do not lock the car until this window says it is done.' + (
+                            '\n- Take the emergency stick out first, else CarPlay / Android Auto stays off.'
+                            if self.car['off'] == 'stick' else ''), 'Restart'):
             return
         password = self.login[2]
 
@@ -2344,7 +2426,13 @@ class App:
             finally:
                 nbt.close()
             self.waiting(3, 'Restart sent. Leave the cable in and the ignition on.')
-            version = wait_until_good(connect, lambda text: self.waiting(3, text))
+            try:
+                version = wait_until_good(connect, lambda text: self.waiting(3, text))
+            except SwitchedOff as exc:
+                return exc, exc.car
+            except RuntimeError:
+                self.look_again()               # what is on the car now, for the next step
+                raise
             car = self.look_again()
             if not car:
                 raise Trouble('%s runs and passed its check, only the connection was lost after it.\nNext: connect again '
@@ -2354,6 +2442,10 @@ class App:
         def done(result):
             version, self.car = result
             self.set_status(1, describe(self.car))
+            if isinstance(version, SwitchedOff):
+                self.show_state(version.title, step=3)
+                self.set_status(3, str(version))
+                return
             self.set_status(3, 'All good, %s is running. Plug in the phone; hold BACK to open CarPlay / Android Auto. '
                                'The first connection can take 3 minutes.' % version)
         self.set_status(3, 'Restarting ...')

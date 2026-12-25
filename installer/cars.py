@@ -62,9 +62,10 @@ def family(key):
 def look_up(text):
     """The Answer for what somebody typed: a version (NBT_O16255A, o16255a), a map name, or the name of a generation."""
     said = ' '.join(re.sub(r'[^0-9A-Z_]+', ' ', text.upper()).split())
+    said = re.sub(r'\bI ?DRIVE ?(?:V(?:ERSION)? ?)?(?=\d)', 'IDRIVE ', said)      # i-Drive 6, iDrive v6
     if not said:
         return Answer('', None, '', '')
-    if re.search(r'EVO(?!L)|\bID ?[56]\b|IDRIVE ?[56]\b', said):
+    if re.search(r'EVO|\bID ?[56]\b|IDRIVE ?[56]\b|NBT[ _]?2(?!\d)', said):         # HU_NBT2 is BMW's name for it
         return Answer('evo', False, 'This looks like an NBT Evo', family('evo')[5])
     if re.search(r'\bCIC(?! ?MID)|PREMIUM|IDRIVE ?3\b|\bID ?3\b', said):
         return Answer('cic', False, 'This looks like a CIC', family('cic')[5])
@@ -75,8 +76,10 @@ def look_up(text):
     if any(re.search(r'(\b|_)%s\b' % a, said) for a in ALPINE):
         return Answer('nbt', True, 'Yes, this should work',
                       'An NBT made by Alpine. Two owners reported it working so far, so you would be one of the first.')
-    version = re.search(r'(?:(NBT)[_ ]*|\b)([A-Z])(\d\d)(\d{3})([A-Z])\b', said)
+    version = re.search(r'(?:(NBT)[_ ]*|\b)([A-Z0])(\d\d)(\d{3})([A-Z])\b', said)
     if version:
+        said = said[:version.start(2)] + version.group(2).replace('0', 'O') + said[version.end(2):]      # a zero for the O
+        version = re.search(r'(?:(NBT)[_ ]*|\b)([A-Z])(\d\d)(\d{3})([A-Z])\b', said)
         name, year = ''.join(version.groups()[1:]), 2000 + int(version.group(3))
         if not version.group(1) and 'NEXT' not in said:         # other head units count their versions the same way
             return Answer('nbt', None, 'Does the line start with NBT_ ?', 'If it does, type all of it: NBT_%s. If there is '
@@ -92,12 +95,12 @@ def look_up(text):
             return Answer('nbt', True, 'Most likely yes', 'Nobody has reported on %s yet, but NBT software of %d works for '
                           'others.%s' % (name, year, ' ' + F6_HINT if year == 2013 else ''))
         return unknown()
-    if re.search(r'\bIDRIVE ?4\b|\bID ?4\b', said) and 'NEXT' not in said:      # early NBT Evo have those menus too
-        return Answer('nbt', None, 'Most likely an NBT', 'But some NBT Evo have iDrive 4 too, and this app is not for those. '
-                      'Type the last line of that page: it has to start with NBT_.')
-    if re.search(r'\bNEXT\b|(\b|_)NBT\b', said):
+    if re.search(r'\bNEXT\b', said):
         return Answer('nbt', True, 'Right screen', 'That is an original NBT. Type the last line of that page too, it starts '
                       'with NBT_: then you see whether your version was reported.')
+    if re.search(r'(\b|_)NBT\b|\bIDRIVE ?4\b|\bID ?4\b', said):             # early NBT Evo are called and look like that too
+        return Answer('nbt', None, 'Most likely an NBT', 'But some NBT Evo go by that name too, and this app is not for '
+                      'those. Type the last line of that page: it has to start with NBT_.')
     return unknown()
 
 

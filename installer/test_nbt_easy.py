@@ -63,7 +63,7 @@ def is_reset(command):
 
 
 class FakeCar(paramiko.ServerInterface):
-    PLACES = ('/var/opt/hmi', '/fs/ram3', '/opt/mm', '/opt/sys', '/opt/hmi', '/var/dump')
+    PLACES = ('/var/opt/hmi', '/fs/ram3', '/fs/usb0', '/fs/usb1', '/opt/mm', '/opt/sys', '/opt/hmi', '/var/dump')
 
     def __init__(self, prove_after=0.5, system='QNX', evo=False, coded=True):
         self.sh, self.key = find_sh(), paramiko.RSAKey.generate(2048)
@@ -99,6 +99,9 @@ class FakeCar(paramiko.ServerInterface):
             self.load()
 
     def load(self):
+        if (self.at(easy.STICK_PLACES[0]) / easy.STICK_FILE).exists() or (self.at(engine.RT_DIR) / 'disabled').exists():
+            self.at(engine.SLOT_INFO).write_text('running=disabled\nselected=none\n')
+            return
         slot_file = self.at(engine.SLOT_FILE)
         selected = slot_file.read_text().strip() if slot_file.exists() else 'a'
         folder = lambda s: self.at('%s/slot-%s' % (engine.RT_DIR, s))
@@ -135,6 +138,14 @@ class FakeCar(paramiko.ServerInterface):
             transport.start_server(server=self)
         except (paramiko.SSHException, EOFError, OSError):
             pass                              # a port probe
+
+    def stick(self, there):
+        """The emergency stick, put in or taken out."""
+        place = self.at(easy.STICK_PLACES[0])
+        shutil.rmtree(place, ignore_errors=True)
+        if there:
+            place.mkdir(parents=True)
+            (place / easy.STICK_FILE).touch()
 
     def restart(self):
         """iDrive goes down, then comes back. The one socket stays up (no rebind: on Windows a rebind can dual-bind a
