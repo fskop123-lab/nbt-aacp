@@ -46,6 +46,22 @@ jobs:
         timeout-minutes: 10
         run: python installer/test_nbt_easy_window.py
 
+      # valinet's page as it is today. Not a reason to stop: GitHub limits such requests from its own machines at times
+      - name: The real download
+        shell: bash
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          cd installer && python - <<'EOF'
+          import nbt_easy as easy
+          folder, version, note = easy.get_latest(print)
+          print('DOWNLOADED', version, '-', note)
+          print('KNOWN INSTALLER', not easy.newer_installer(folder))
+          print('OUTSIDE OUR FOLDERS', [f['target'] for f in easy.engine.load_manifest()['files']
+                                        if not f['target'].startswith(('{slot}/', easy.RT_DIR, easy.engine.PLUGIN_DIR))])
+          print('LIST', [r['tag_name'] for r in easy.list_releases()][:6])
+          EOF
+
       - name: Build the Windows .exe
         shell: pwsh
         run: ./installer/build_easy_windows.ps1 -Python (Get-Command python).Source

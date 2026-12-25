@@ -395,7 +395,7 @@ def test_resume():
     check(broken(lambda: easy.fetch(url, part=part, sleep=None)), 'resume: no server at all is said at once')
 
     cache = Path(tempfile.mkdtemp(prefix='easy-cache-'))
-    tag = 'v2026.12.20.1-aaaa'
+    tag = 'v2026.12.13.1-aaaa'
     good = github(tag, made_up_release(cache, tag, BOOT_OLD))
 
     def stops(url, progress=None, part=None):
@@ -429,6 +429,28 @@ def test_older():
     broken = lambda url, progress=None, part=None: github(tags[0], data[tags[0]], sums='0' * 64)(url, progress)
     check(fails(lambda: easy.get_release(found[1], quiet, cache=cache, fetch=broken), 'checksum'), 'older: a wrong checksum is refused')
     check(fails(lambda: easy.list_releases(offline), 'needs internet'), 'older: no internet is explained')
+
+
+def test_too_new():
+    """valinet's release of 2026-12-24 installs in another way: never fetched, never offered, nor used when it is here."""
+    cache = Path(tempfile.mkdtemp(prefix='easy-toonew-'))
+    new, fit = 'v2026.12.24.150-aaaa', 'v2026.12.14.48-bbbb'
+    data = {tag: made_up_release(cache, tag, BOOT_OLD) for tag in (new, fit)}
+    asked = []
+
+    def fetch(url, progress=None, part=None):
+        asked.append(url)
+        if url == easy.RELEASES:
+            return json.dumps([{'tag_name': t, 'assets': [{'name': 'NBT-%s-python.zip' % t}]} for t in (new, fit)]).encode()
+        return github(new if url == easy.LATEST else fit, data[fit])(url, progress)
+    said = []
+    _, version, note = easy.get_latest(said.append, cache=cache, fetch=fetch)
+    check(version == fit[1:] and 'this app can install' in note and new in said[0], 'too new: the newest that fits instead, and said')
+    check(not [u for u in asked if new in u], 'too new: not downloaded')
+    easy.unpack(data[new], cache / new)
+    check([p.name for p in easy.downloaded(cache)] == [fit] and easy.get_latest(quiet, cache=cache, fetch=offline)[1] == fit[1:],
+          'too new: one that is here from before is not used')
+    check(easy.fits('v2026.12.14.48-be19f03d') and not easy.fits('v2026.12.14.49-x') and not easy.fits('v2027.1.1.1-x'), 'too new: the border')
 
 
 def test_car(cache):
@@ -574,6 +596,7 @@ if __name__ == '__main__':
         test_pace()
         test_resume()
         test_older()
+        test_too_new()
         test_car(releases)
         test_not_coded(releases)
         test_wrong_cars()

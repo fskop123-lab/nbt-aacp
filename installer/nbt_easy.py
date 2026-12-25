@@ -45,6 +45,9 @@ LONG = 180                             # seconds: both waits at a restart are ab
 LATEST = 'https://api.github.com/repos/valinet/nbt-aacp/releases/latest'
 RELEASES = 'https://api.github.com/repos/valinet/nbt-aacp/releases?per_page=100'
 TAGGED = 'https://api.github.com/repos/valinet/nbt-aacp/releases/tags/'
+# The newest release our nbt_aa_installer.py can install. From 2026.12.24.150 on a release is staged and put in place by a
+# boot service, and brings files for /var/opt/sys: this installer refuses those, half way. Raise it with that file.
+NEWEST = (2026, 12, 14, 48)
 OLDEST = (2026, 12, 8)                 # releases before that are packed another way: use_release() refuses them
 DOWNLOADS = 'https://github.com/valinet/nbt-aacp/releases/download/'
 MAX_DOWNLOAD = 100 * 1024 * 1024
@@ -248,11 +251,16 @@ def version_key(name):
     return tuple(int(n) for n in re.findall(r'\d+', name.split('-')[0]))
 
 
+def fits(tag):
+    """Not newer than what this app can install."""
+    return version_key(tag)[:len(NEWEST)] <= NEWEST
+
+
 def downloaded(cache=None):
     """The releases already on this computer, newest first."""
     cache = Path(cache or cache_dir())
     found = [p for p in cache.glob('v*')
-             if (p / 'payload' / 'manifest.json').is_file() and p.suffix != '.part']      # .part: an unpacking cut short
+             if (p / 'payload' / 'manifest.json').is_file() and p.suffix != '.part' and fits(p.name)]      # .part: an unpacking cut short
     return sorted(found, key=lambda p: version_key(p.name), reverse=True)
 
 
@@ -320,6 +328,14 @@ def get_latest(log, progress=None, cache=None, fetch=fetch):
             log('%s: using the version already here' % why(exc))
             return folder, version, 'GitHub cannot be reached, using the one already here'
         raise InstallError('%s. No version has been downloaded yet: do step 1 once at home.' % why(exc))
+    newest = str(release.get('tag_name', ''))
+    if re.fullmatch(r'v\d[0-9A-Za-z.\-]+', newest) and not fits(newest):
+        log('%s is out, but this app cannot install it yet. Using the newest one it can.' % newest)
+        fitting = list_releases(fetch)
+        if not fitting:
+            raise InstallError('The newest version needs a newer NBT Easy Installer. Get that first.')
+        folder, version, _ = get_release(fitting[0], log, progress, cache, fetch)
+        return folder, version, 'the newest one this app can install'
     return get_release(release, log, progress, cache, fetch)
 
 
@@ -339,7 +355,7 @@ def list_releases(fetch=fetch):
     except TROUBLE as exc:
         raise InstallError('The list of versions could not be loaded, it needs internet. %s.' % why(exc))
     usable = [r for r in found if re.fullmatch(r'v[0-9A-Za-z.\-]+', str(r.get('tag_name', '')))
-              and version_key(r['tag_name']) >= OLDEST and not r.get('draft')
+              and version_key(r['tag_name']) >= OLDEST and fits(r['tag_name']) and not r.get('draft')
               and any(str(a.get('name', '')).endswith('-python.zip') for a in r.get('assets', []))]
     return sorted(usable, key=lambda r: version_key(r['tag_name']), reverse=True)
 
