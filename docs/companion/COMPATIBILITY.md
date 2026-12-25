@@ -44,7 +44,7 @@ which one.
 | Head unit | CarPlay / Android Auto from the community | How it gets into the car | What the owner needs first | This app |
 |---|---|---|---|---|
 | **NBT** | Both. 133 reports, 118 working (confirmed) | ENET cable. New since 24 December: USB stick | SSH unlocked, coding | **Yes** |
-| **CIC**, wide screen | Both, weeks old, changing daily (confirmed) | USB stick in the glovebox port | Coding, and files the projects do not give out | Not yet |
+| **CIC**, wide screen | Both, weeks old, changing daily (confirmed) | USB stick in the glovebox port | Coding, and files the projects do not give out | Writes the stick, not tried by us |
 | CIC MID, CHAMP2 | Not possible: no video decoder (confirmed for CIC MID) | | | No |
 | **NBT Evo**, iDrive 5 and 6 | Android Auto, and extras for CarPlay. CarPlay itself comes from BMW (confirmed) | ENET cable | SSH unlocked, and normally BMW's CarPlay already working | No |
 | NBT Evo with iDrive 4 menus | Not known | | | No |
@@ -71,7 +71,8 @@ which one.
 - **Coding first:** `REMOTE_HMI`, and `SVS` for the voice. On an F30 with the ENET cable and a coding tool.
 - **CarPlay needs identity files that the project does not include or hand out.** Without them there is no CarPlay on a CIC. The
   Android Auto download comes with a certificate and key which, another author says, belong to a company. We do not give out,
-  link to or help to find such files. Until this is clear, this app does not install anything on a CIC. valinet's package for the
+  link to or help to find such files. This app writes a CIC stick only from the projects' own, unchanged
+  releases, and tells the owner that the CarPlay files are missing. valinet's package for the
   NBT includes an identity for Android Auto that its [NOTICE.md](../../NOTICE.md) describes as a public test identity.
 - **Each project supports certain software versions of the CIC,** not the same ones, and it changes with every release. Their pages
   have the lists.

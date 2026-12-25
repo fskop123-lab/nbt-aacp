@@ -111,7 +111,7 @@ def test_order():
     fetch = base.github(NEW, made_up_release(None, NEW, BOOT_NEW))
     w = Window(here=(), fetch=fetch)
     app = w.app
-    check(w.lit() == [1] and w.title == 'Get the newest version', 'start: step 1 is lit')
+    check(w.lit() == [1] and w.title == 'USB stick or cable?', 'start: step 1 is lit')
     w.step(1)
     check(w.title == 'Downloaded' and 'Next: ' in w.text and w.lit() == [2], 'downloaded: then step 2')
     w.step(2)
@@ -574,6 +574,30 @@ def test_helpers():
     app.do_stick()
     os.path.ismount, os.environ['SystemDrive'], easy.drive_kind = real, system, kind
     check(w.title == 'Emergency stick ready' and os.listdir(stick) == ['disable_aacp.txt'], 'stick: ready')
+
+    app.do_usb()
+    app.do_usb()
+    w.wait(0.1)
+    usb = app.sticking
+    check(len(w.windows()) == 1 and str(usb.main['state']) == 'disabled', 'usb: one window, first choose')
+    made, easy.make_stick = easy.make_stick, lambda kind, path, log: made_kinds.append(kind)
+    made_kinds = []
+    for kind in ('nbt', 'cic-carplay', 'cic-android', 'cic-android-off', 'nbt-off'):
+        usb.choice.set(kind)
+        usb.show()
+        w.wait(0.05)
+        check(usb.text.winfo_width() >= usb.text['wraplength'] and usb.text.winfo_reqheight() <= usb.text.winfo_height(), 'usb: all of the text fits, before, %s' % kind)
+        w.do(usb.write)
+        check(usb.title['text'] == 'The stick is ready', 'usb: ready, %s' % kind)
+        lines = w.root.tk.call('font', 'metrics', usb.text['font'], '-linespace')
+        import tkinter
+        measure = tkinter.Label(w.root, text=usb.text['text'], font=usb.text['font'], wraplength=usb.text['wraplength'], justify='left')
+        check(measure.winfo_reqheight() <= usb.text.winfo_height() + lines // 2, 'usb: all of the text fits, after, %s' % kind)
+    easy.make_stick = made
+    check(made_kinds == ['nbt', 'cic-carplay', 'cic-android', 'cic-android-off', 'nbt-off'], 'usb: each writes its own stick')
+    w.do(usb.write)
+    check(usb.title['text'] == 'Stick not ready', 'usb: a folder is refused')
+    usb.window.destroy()
 
     app.show_tested()
     app.show_texts()

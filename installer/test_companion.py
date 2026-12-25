@@ -3,6 +3,7 @@
 The compatibility answers (cars.py), a newer version of the app, the emergency stick, the session log, and the check for
 new releases of valinet (check_upstream.py).
 """
+import hashlib
 import io
 import json
 import os
@@ -177,6 +178,69 @@ def test_every_order():
     check(count == 324 and not wrong, 'install: %d mixes of slots, a good version is never written over %s' % (count, wrong[:3]))
 
 
+def test_usb():
+    """The sticks for installing without the cable, from made-up releases."""
+    import tarfile
+    import usb_stick as usb
+    from test_nbt_easy import github
+    check(hashlib.sha256(Path(usb.v150.__file__).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+          == '9d9fa7dd40f3136033ea20a3b418ed54217e833fa5d283bd8e0c8e1620500ec0', 'usb: valinet\'s installer of .150 is unchanged')
+    real, easy.check_stick = easy.check_stick, lambda drive: (Path(drive), os.listdir(drive))
+    cache, engine_dir = Path(tempfile.mkdtemp()), easy.engine.payload_dir
+    new = lambda: Path(tempfile.mkdtemp(prefix='stick-'))
+    old = usb.CIC_CARPLAY, usb.CIC_ANDROID
+    try:
+        stick = new()
+        easy.make_stick('nbt', stick, print, github(usb.NBT_TAG, made_up_release(None, usb.NBT_TAG, BOOT_OLD)), cache)
+        with tarfile.open(stick / 'UPD12345.BIN') as tar:
+            names = [m.name.split('/423/114/')[-1] for m in tar.getmembers()]
+            request = tar.extractfile(tar.getmembers()[-1]).read()
+        check(names[-1].endswith('NbtAndroidAutoUpdate/request') and request == b'install auto\n', 'usb nbt: the order to install comes last')
+        check(all(n.startswith(('opt/hmi/data/rw/NbtAndroidAutoUpdate/', 'opt/hmi/data/rw/Plugins/NbtAndroidAuto/')) for n in names[2:]),
+              'usb nbt: only the two folders, no SRM')
+        check(easy.engine.payload_dir is engine_dir and not easy.downloaded(cache), 'usb nbt: the steps with the cable do not see that release')
+        easy.make_stick('nbt-off', stick, print, None, cache)
+        with tarfile.open(stick / 'UPD12345.BIN') as tar:
+            check(tar.extractfile(tar.getmembers()[-1]).read() == b'uninstall\n', 'usb nbt: the uninstall')
+        (stick / 'UPD54321.BIN').touch()
+        check(fails(lambda: easy.make_stick('nbt-off', stick, print, None, cache), 'Another update file'), 'usb nbt: another update on the stick')
+
+        def pack(*files):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, 'w') as archive:
+                for name in files:
+                    archive.writestr(name, name)
+            return out.getvalue()
+        data = pack('copie_scr.sh', 'CPL/fw/x.bin', 'CPLSET/maxfps.txt')
+        usb.CIC_CARPLAY = usb.CIC_CARPLAY[0], hashlib.sha256(data).hexdigest()
+        stick, asked = new(), []
+        (stick / 'MFI').mkdir()
+        (stick / 'CPLSET').mkdir()
+        (stick / 'CPLSET' / 'maxfps.txt').write_text('20')
+        for _ in range(2):
+            easy.make_stick('cic-carplay', stick, print, lambda url: asked.append(url) or data, cache)
+        check((stick / 'copie_scr.sh').read_text() == 'copie_scr.sh' and (stick / 'CPL/fw/x.bin').is_file() and len(asked) == 1
+              and (stick / 'CPLSET/maxfps.txt').read_text() == '20', 'usb cic: written, downloaded once, own settings kept')
+        other = pack('copie_scr.sh', 'AAP/a')
+        check(fails(lambda: easy.make_stick('cic-android', new(), print, lambda url: other, cache), 'not the file this app knows'), 'usb cic: another SHA-256')
+        usb.CIC_ANDROID = usb.CIC_ANDROID[0], hashlib.sha256(other).hexdigest()
+        check(fails(lambda: easy.make_stick('cic-android', stick, print, lambda url: other, cache), 'empty stick')
+              and not (stick / 'AAP').exists(), 'usb cic: not next to another install')
+
+        def odd(*files):
+            try:
+                usb.cic_stick(new(), pack(*files))
+            except usb.v150.InstallError as exc:
+                return str(exc)
+        check('bad name' in odd('copie_scr.sh', '../x') and 'new way' in odd('folder/x'), 'usb cic: odd packages')
+        stick = new()
+        (stick / 'disable_aacp.txt').touch()
+        check(fails(lambda: easy.make_stick('nbt', stick, print, None, cache), 'emergency stick'), 'usb: not on the emergency stick')
+    finally:
+        easy.check_stick, easy.engine.payload_dir = real, engine_dir
+        usb.CIC_CARPLAY, usb.CIC_ANDROID = old
+
+
 def test_private():
     home, easy.Path.home = Path.home, staticmethod(lambda: PureWindowsPath('C:\\Users\\Jan Muster'))
     try:
@@ -217,7 +281,7 @@ def test_texts():
 
 
 if __name__ == '__main__':
-    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream, test_every_order, test_private, test_texts):
+    for test in (test_cars, test_app_versions, test_stick, test_log, test_upstream, test_every_order, test_usb, test_private, test_texts):
         test()
     print('FAILED: %d' % len(FAILED) if FAILED else 'all passed')
     sys.exit(1 if FAILED else 0)

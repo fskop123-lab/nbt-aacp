@@ -60,6 +60,13 @@ jobs:
           print('KNOWN INSTALLER', not easy.newer_installer(folder))
           print('OUTSIDE OUR FOLDERS', [f['target'] for f in easy.engine.load_manifest()['files']
                                         if not f['target'].startswith(('{slot}/', easy.RT_DIR, easy.engine.PLUGIN_DIR))])
+          import os, pathlib, tempfile, usb_stick
+          easy.check_stick = lambda drive: (pathlib.Path(drive), os.listdir(drive))
+          for kind in ('nbt', 'nbt-off', 'cic-carplay', 'cic-android', 'cic-android-off'):
+              place = pathlib.Path(tempfile.mkdtemp())
+              easy.make_stick(kind, place, print)
+              print('STICK', kind, sorted((str(p.relative_to(place)), p.stat().st_size) for p in place.rglob('*') if p.is_file()))
+          print('NBT RELEASE', [(p.name, easy.newer_installer(p)) for p in easy.cache_dir().glob('v*150*')])
           print('LIST', [r['tag_name'] for r in easy.list_releases()][:6])
           EOF
 
@@ -108,6 +115,7 @@ jobs:
           name="NBT-Easy-Installer-python"
           mkdir -p "release/$name"
           cp installer/nbt_easy.py installer/cars.py installer/easy.ico installer/nbt_aa_installer.py \
+             installer/nbt_aa_installer_150.py installer/usb_stick.py \
              installer/nbt_ssh_unlock.py installer/requirements.txt installer/README.md LICENSE NOTICE.md "release/$name/"
           (cd release && python -m zipfile -c "$name.zip" "$name")
 

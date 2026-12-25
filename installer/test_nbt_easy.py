@@ -237,7 +237,7 @@ def github(tag, data, sums=None, digest=None):
     good = hashlib.sha256(data).hexdigest()
 
     def fetch(url, progress=None, part=None):
-        if url == easy.LATEST:
+        if url in (easy.LATEST, easy.TAGGED + tag):
             return json.dumps({'tag_name': tag, 'assets': [
                 {'name': 'NBT.exe'}, {'name': name, 'digest': 'sha256:' + (digest or good)}]}).encode()
         if url.endswith('SHA256SUMS.txt'):

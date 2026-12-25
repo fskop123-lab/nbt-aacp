@@ -13,6 +13,8 @@ A fork of [valinet/nbt-aacp](https://github.com/valinet/nbt-aacp): CarPlay and A
 |---|---|
 | `installer/nbt_easy.py` | The app: window, download, messages. `VERSION`, `NEWEST`, `INSTALLERS`, `TESTED` are at the top |
 | `installer/cars.py` | Which head unit is it, does it work. Knowledge only |
+| `installer/usb_stick.py` | Sticks for installing without the cable, NBT and CIC. Pinned releases |
+| `installer/nbt_aa_installer_150.py` | valinet's installer of 2026.12.24.150, unchanged, only for its USB function |
 | `installer/nbt_ssh_unlock.py` | The one-time SSH step, for "Unlock SSH (first time)" |
 | `installer/check_upstream.py` | For the owner: is there a release of valinet the app cannot install |
 | `installer/test_*.py` | Tests, all without a car |
@@ -37,7 +39,8 @@ A fork of [valinet/nbt-aacp](https://github.com/valinet/nbt-aacp): CarPlay and A
    speed locks or theft protection, and no files, keys or certificates that belong to others.
 5. **Say what is proven.** "Tested" means on a real car or, for what needs no car, on real Windows. The pretend car of the tests does
    not count. `TESTED` in `nbt_easy.py` and the table of the front page say the same (a test compares them).
-6. **Experimental things that touch the car** go into a branch and a pre-release of their own, never into the normal version.
+6. **Branches:** `main` is what people get. It may hold things not tried in a car yet, when it uses the original projects' own way
+   and says so. Own experiments (a new HUD display, for example) go into `experimental`.
 7. **No personal data** in code, commits, logs, pictures: VIN, names, e-mail addresses, street names, Wi-Fi names, passwords. The
    app itself must not store or send any of it either. The reply of a BMW on the network contains the VIN: keep the address only.
 8. **Do not merge valinet's changes by the way.** That is a task of its own.

@@ -48,13 +48,13 @@ Do not build the common frame before the second kind really comes. With one kind
 
 ## Phase 2: the NBT, simpler (needs tests in cars)
 
-- [ ] Install from a USB stick, without a laptop in the car. valinet's way, new and with few cars
+- [ ] Install from a USB stick: built (`usb_stick.py`, release 2026.12.24.150 without SRM), now try it in a car
 - [ ] Without coding ("SRM"), as a marked experimental choice, not for software of 2012
 - [ ] Read-only recognition of the head unit over the ENET cable, as a second check next to the owner's answer
 
 ## Phase 3: the CIC (needs research and a car)
 
-First only information: the app already says "CIC" and what exists. Before it may do more, all of this must be answered:
+The app writes the projects' own sticks since 25 December 2026, nobody has tried that in a car. Still open:
 
 - [ ] Which exact CIC and software is in the test car (photo of the version page, wide or small screen)
 - [ ] May the needed identity files be used at all, and does an owner have a clean way to get them? If not, the CIC stays at

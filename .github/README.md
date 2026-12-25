@@ -20,7 +20,7 @@ Look on the iDrive screen: **Menu > Navigation > OPTION > Navigation system vers
 | You see | Your screen is | This app |
 |---|---|---|
 | **NEXT** in the map name, a line that starts with **NBT_** | NBT (iDrive 4, about 2012-2016) | ✅ made for it |
-| **PREMIUM** in the map name | CIC (iDrive 3, about 2009-2013) | ❌ not yet |
+| **PREMIUM** in the map name | CIC (iDrive 3, about 2009-2013) | 🧪 with a USB stick only, not tried by us yet |
 | **EVO** in the map name, or **NBTevo_** | NBT Evo (iDrive 5 and 6, about 2014-2020) | ❌ no |
 | Anything else | Another head unit | ❌ no |
 
@@ -30,13 +30,24 @@ More about each kind, and what exists for it: [Compatibility](/docs/companion/CO
 ## What you need
 
 - A Windows laptop
-- An **ENET cable** (OBD plug on one end, network plug on the other). USB "K+DCAN" cables, Bluetooth and Wi-Fi OBD dongles do
+- An empty **USB stick** (FAT32, 32 GB or less). Or, for the NBT, an **ENET cable** (OBD plug on one end, network plug on the
+  other). USB "K+DCAN" cables, Bluetooth and Wi-Fi OBD dongles do
   not work
 - A USB cable for the phone that carries data
-- Once per car: **SSH unlocked**, and **REMOTE_HMI** and **TERMINAL_UI** turned on in the coding. The app tells you if one is
-  missing. It cannot do the coding
+- Once per car: **REMOTE_HMI** and **TERMINAL_UI** turned on in the coding. For the cable also
+  **SSH unlocked**. The app cannot do the coding
 
-## Four steps
+## With a USB stick (easiest)
+
+1. Open the app and click **Install with a USB stick**. Windows warns because the app is not signed: *More info > Run anyway*.
+2. Choose your screen and the stick. The app downloads the software, writes the stick and checks it.
+3. Do in the car what the window says.
+
+NBT software by valinet, CIC software by [wdijahah](https://github.com/wdijahah/bmw-cic-mmi) (CarPlay) and
+[josemalm32](https://github.com/josemalm32/bmw-cic-androidauto) (Android Auto), each downloaded from their own page. CarPlay on a
+CIC needs two Apple identity files that nobody here provides.
+
+## With an ENET cable (NBT, more checks)
 
 1. **Download**, at home on Wi-Fi: open the app and click **Get newest version**. Windows warns because the app is not signed:
    *More info > Run anyway*.
@@ -54,6 +65,7 @@ More about each kind, and what exists for it: [Compatibility](/docs/companion/CO
 | Back to previous version, uninstall and save logs with this app | Not on a real car yet |
 | Unlock SSH with this app | Not on a real car yet |
 | Emergency USB stick | Not on a real car yet |
+| Install with a USB stick, NBT and CIC | Not on a real car yet |
 
 "Reported by owners" means valinet's own installer: [133 reports, 118 of them working](https://github.com/valinet/nbt-aacp/blob/main/docs/COMPATIBILITY.md)
 (24 December 2026). Everything is also tried on a pretend car before each version of the app.
@@ -75,7 +87,7 @@ More about each kind, and what exists for it: [Compatibility](/docs/companion/CO
 
 ## Who made this
 
-All the software in the car is by **[valinet and contributors](https://github.com/valinet/nbt-aacp)**, based on
+All the software in an NBT is by **[valinet and contributors](https://github.com/valinet/nbt-aacp)**, based on
 [JayJay3071's nbt-android-auto](https://github.com/JayJay3071/nbt-android-auto) and
 [nanaisu's NBT-AAD](https://github.com/Sq00ky/Supra-iDrive6-Android-Auto). This is an unofficial fork of it that adds the app.
 Their [readme](/README.md) is still here.

@@ -40,6 +40,7 @@ from pathlib import Path, PurePosixPath
 import cars
 import nbt_aa_installer as engine
 import nbt_ssh_unlock as unlock
+import usb_stick
 from nbt_aa_installer import RT_DIR, SLOT_FILE, SLOT_INFO, SLOT_MARK, SLOT_PROVEN, InstallError
 
 TITLE = 'NBT Easy Installer'
@@ -85,13 +86,13 @@ CLUSTERS = [('', 'Detect by itself (normal)'), ('cluster-6wa', 'Always 6WA'), ('
 # (heading, [(what, in bold; the rest)])
 NEEDS = [
     ('Once per car', [
-        ('The original NBT (iDrive 4), about 2013-2016.', 'Not CIC, not NBT Evo. "Does it work in my car?" tells you in a '
+        ('The original NBT (iDrive 4), or a CIC with the wide screen.', 'Not NBT Evo. "Does it work in my car?" tells you in a '
          'minute.'),
-        ('SSH unlocked.', 'Not sure? Just try step 2, it tells you. If it is locked, use "Unlock SSH (first time)".'),
+        ('Only for the cable: SSH unlocked.', 'Not sure? Just try step 2, it tells you. If it is locked, use "Unlock SSH (first time)".'),
         ('REMOTE_HMI and TERMINAL_UI on in the coding.', 'Not sure? Install first, this app tells you after the restart. '
          'If they are off, turn them on with a coding tool such as E-Sys. This app cannot do that.')]),
     ('Every time', [
-        ('A laptop and an ENET cable.', 'From the OBD port to the network port. Bluetooth and Wi-Fi OBD dongles do not '
+        ('A USB stick, or a laptop and an ENET cable.', 'Stick: empty, FAT32, 32 GB or less. Cable: from the OBD port to the network port. Bluetooth and Wi-Fi OBD dongles do not '
          'work.'),
         ('Ignition on, battery well charged.', ''),
         ('A good USB cable for the phone.', 'One that carries data, not only power.')]),
@@ -110,6 +111,7 @@ TESTED = [
     ('Back to previous version, uninstall and save logs with this app', 'no'),
     ('Unlock SSH with this app', 'no'),
     ('Emergency USB stick', 'no'),
+    ('Install with a USB stick, NBT and CIC', 'no'),
 ]
 TESTED_WORDS = {'yes': 'Tested', 'others': 'Reported by owners', 'no': 'Not on a real car yet'}
 
@@ -467,9 +469,8 @@ def drive_kind(drive):
     return windows.GetDriveTypeW(root), name.value.upper() if told else ''
 
 
-def make_stop_stick(drive):
-    """The file valinet's loader looks for at the root of a USB stick: with it nothing of the project is loaded. Only adds
-    this one file. Returns its path."""
+def check_stick(drive):
+    """The Path of a USB stick a car can read, and the names on it. Everything else is refused."""
     drive = Path(drive)
     if not drive.is_dir():
         raise InstallError('This drive cannot be opened. Is the stick still in?')
@@ -491,6 +492,13 @@ def make_stop_stick(drive):
         names = os.listdir(drive)
     except OSError as exc:
         raise InstallError('The stick could not be read (%s). Is it still in?' % (exc.strerror or exc))
+    return drive, names
+
+
+def make_stop_stick(drive):
+    """The file valinet's loader looks for at the root of a USB stick: with it nothing of the project is loaded. Only adds
+    this one file. Returns its path."""
+    drive, names = check_stick(drive)
     if any(re.fullmatch(r'UPD\w*\.BIN', name, re.IGNORECASE) for name in names):
         raise InstallError('There is an update file (UPD...) on this stick, and the car could start it again. Use another '
                            'stick.')
@@ -511,7 +519,7 @@ def private(text):
     if len(home) > 3:
         for way in {home, home.replace('\\', '\\\\'), home.replace('\\', '/')}:
             text = re.sub(re.escape(way) + r'(?!\w)', '~', text, flags=re.IGNORECASE)
-    text = re.sub(r'\bUPD\d{5}(?!\d)', 'UPD.....', text, flags=re.IGNORECASE)     # often the last digits of the VIN
+    text = re.sub(r'\bUPD(?!12345\b)\d{5}(?!\d)', 'UPD.....', text, flags=re.IGNORECASE)     # often the last digits of the VIN
     return re.sub(r'\b(?:WB[ASXY]|WMW|5UX|5YM|4US|3MW)[A-HJ-NPR-Z0-9]{14}\b', '(VIN)', text, flags=re.IGNORECASE)
 
 
@@ -1431,6 +1439,166 @@ class Unlock:
         self.app.do_connect()
 
 
+class UsbStick:
+    """Installing without the cable: choose what, write the stick, read what to do in the car."""
+    CIC = ('- Start the car and wait until iDrive is fully up. Only then plug the stick in, at the glovebox USB port.\n')
+    CIC_NEEDS = ('- Only the CIC with the wide screen (8.8" or 10.2").\n'
+                 '- REMOTE_HMI has to be on in the coding, or nothing shows up.\n')
+    RISK = '- New, and not tried in a car by us. If the screen does not start any more after it, we know of no sure repair.'
+    # key, in the list, what to know before, in the car
+    WHAT = [
+        ('nbt', 'NBT: install CarPlay and Android Auto',
+         '- Only for the NBT: the version line on the iDrive screen starts with NBT_.\n'
+         '- REMOTE_HMI and TERMINAL_UI have to be on in the coding, or nothing shows up.\n' + RISK,
+         '- Ignition on, engine running or battery well charged. Stick in.\n'
+         '- iDrive: Settings > Software update > Update software. Do not switch anything off.\n'
+         '- An error at the end does not have to mean it failed. Go on.\n'
+         '- Take the stick OUT. Hold the volume knob for about 30 seconds, until iDrive restarts.\n'
+         '- Leave it on for 3 minutes. Then plug in the phone, or hold BACK.'),
+        ('nbt-off', 'NBT: remove it again', '- Takes CarPlay / Android Auto off, with its settings.',
+         '- Ignition on, stick in. iDrive: Settings > Software update > Update software.\n'
+         '- Take the stick OUT. Hold the volume knob for about 30 seconds, until iDrive restarts.'),
+        ('cic-carplay', 'CIC: check it, install or remove CarPlay',
+         CIC_NEEDS + '- A menu opens in the car and says if your CIC is supported. Nothing is installed before you choose it.\n'
+         '- CarPlay needs two Apple identity files that the project does not include, and this app has none either. Without '
+         'them CarPlay will not run.\n' + RISK,
+         CIC + '- A menu opens. Read the top line: "CIC Supported" or "CIC Unsupported".\n'
+         '- Only looking? Choose Close and take the stick out.\n'
+         '- Else choose Install. Leave the stick in until the CIC has restarted by itself.\n'
+         '- Then: Multimedia > Apple CarPlay. The same menu also has Uninstall.'),
+        ('cic-android', 'CIC: install Android Auto',
+         CIC_NEEDS + '- It installs AT ONCE when you plug the stick in, without asking. Check the CIC with the CarPlay stick '
+         'first.\n' + RISK,
+         CIC + '- It starts by itself and shows its progress. Do not switch anything off.\n'
+         '- Leave the stick in until the CIC has restarted by itself. Then take it out.\n'
+         '- Plug in the phone: Multimedia > Android Auto.\n'
+         '- An error? The file AAINSTALL.TXT on the stick says why.'),
+        ('cic-android-off', 'CIC: remove Android Auto', '- Use another stick than for the install, an empty one.',
+         CIC + '- Leave the stick in until the CIC has restarted by itself. Then take it out.'),
+    ]
+    CREDIT = {'nbt': 'valinet', 'cic-carplay': 'wdijahah', 'cic-android': 'josemalm32'}
+
+    def __init__(self, app):
+        self.app, self.busy = app, False
+        tk, ttk, px, fonts = app.tk, app.ttk, app.px, app.fonts
+        self.window = app.popup('Install with a USB stick')
+        page = tk.Frame(self.window, background=UI['page'], padx=px(28), pady=px(20))
+        page.pack()
+        self.title = tk.Label(page, font=fonts['title'], background=UI['page'], anchor='w', padx=0)
+        self.title.pack(fill='x')
+        tk.Frame(page, background=UI['page'], width=px(570), height=0).pack()       # how wide the texts below are
+        self.choice = tk.StringVar(self.window, value='')
+        self.list = tk.Frame(page, background=UI['page'])
+        self.list.pack(fill='x', pady=(px(8), px(8)))
+        for key, name, _, _ in self.WHAT:
+            tk.Radiobutton(self.list, text=name, value=key, variable=self.choice, command=self.show, font=fonts['base'],
+                           background=UI['page'], foreground=UI['text'], activebackground=UI['page'],
+                           activeforeground=UI['text'], selectcolor=UI['side'], highlightthickness=0, borderwidth=0,
+                           anchor='w', padx=0, pady=px(3)).pack(fill='x')
+        self.text = tk.Label(page, font=fonts['base'], background=UI['page'], foreground=UI['soft'], anchor='nw',
+                             justify='left', padx=0, wraplength=px(560), width=1, height=11)
+        self.text.pack(fill='x')
+        gap = tk.Frame(page, background=UI['page'], height=px(24))
+        gap.pack(fill='x')
+        gap.pack_propagate(False)
+        self.bar = ttk.Progressbar(gap, mode='indeterminate')
+        low = tk.Frame(page, background=UI['page'], width=px(560))
+        low.pack(fill='x')
+        self.main = ttk.Button(low, style='Page.Accent.TButton', command=self.write)
+        self.main.pack(side='right')
+        ttk.Button(low, text='Close', style='Page.TButton', command=self.window.destroy).pack(side='left')
+        self.show()
+        app.place(self.window)
+
+    def alive(self):
+        return bool(self.window.winfo_exists())
+
+    def what(self):
+        return next((w for w in self.WHAT if w[0] == self.choice.get()), None)
+
+    def show(self):
+        if self.busy:
+            return
+        what = self.what()
+        by = self.CREDIT.get(what[0].replace('-off', '')) if what else None
+        self.title.configure(text='No cable needed', foreground=UI['text'])
+        self.text.configure(text='You make the stick here, the car does the rest. Choose what to do.\n\nNot sure which '
+                            'screen you have? Close this and click "Does it work in my car?".\n\nUse an EMPTY stick, '
+                            'formatted as FAT32, 32 GB or less.' if not what else
+                            '%s\n- Software by %s, downloaded from their page.' % (what[2], by))
+        self.main.configure(text='Choose the stick...', state='normal' if what else 'disabled')
+
+    def write(self):
+        app, what = self.app, self.what()
+        if app.busy:
+            self.text.configure(text='The other window is still working. Wait until it is done, then try again.')
+            return
+        path = app.files.askdirectory(parent=self.window, title='The USB stick (its drive)')
+        if not path or not self.alive():
+            return
+        self.busy = True
+        for button in self.list.winfo_children() + [self.main]:
+            button.configure(state='disabled')
+        self.title.configure(text='Making the stick', foreground=UI['text'])
+        self.text.configure(text='Downloading the software if it is not here yet, then writing and checking the stick. '
+                            'Leave it in.')
+        self.bar.pack(fill='x', pady=self.app.px(6))
+        self.bar.start(15)
+
+        def end(title, colour, text):
+            self.busy = False
+            if self.alive():
+                self.bar.stop()
+                self.bar.pack_forget()
+                for button in self.list.winfo_children() + [self.main]:
+                    button.configure(state='normal')
+                self.main.configure(text='Make another one...')
+                self.title.configure(text=title, foreground=UI[colour])
+                self.text.configure(text=text)
+        app.background(lambda: make_stick(what[0], path, app.log),
+                       lambda _: end('The stick is ready', 'ok', '- Eject it in Windows before you pull it out.\n' + what[3]),
+                       lambda error: end('Stick not ready', 'bad', error))
+
+
+def make_stick(kind, path, log, fetch=fetch, cache=None):
+    """Write the stick for one of UsbStick.WHAT."""
+    drive, names = check_stick(path)
+    if STICK_FILE in [name.lower() for name in names]:
+        raise InstallError('This is the emergency stick: it switches everything off. Use another one.')
+    cache = Path(cache or cache_dir())
+    try:
+        if kind == 'nbt-off':
+            return usb_stick.nbt_stick(drive, None, log)
+        if kind == 'nbt':
+            folder, before = cache / usb_stick.NBT_TAG, engine.payload_dir
+            if not (folder / 'payload' / 'manifest.json').is_file():
+                try:
+                    get_tagged(usb_stick.NBT_TAG, log, cache=cache, fetch=fetch)
+                finally:
+                    engine.payload_dir = before         # the steps with the cable go on with the release chosen there
+            try:
+                return usb_stick.nbt_stick(drive, folder, log)
+            except (InstallError, ValueError, KeyError) as exc:
+                if 'Payload' not in str(exc):
+                    raise
+                shutil.rmtree(folder, ignore_errors=True)
+                raise InstallError('The download was damaged and is gone now. Try again to get it once more.')
+        source = {'cic-carplay': usb_stick.CIC_CARPLAY, 'cic-android': usb_stick.CIC_ANDROID,
+                  'cic-android-off': usb_stick.CIC_ANDROID_OFF}[kind]
+        log('Getting %s' % source[0])
+        try:
+            data = usb_stick.get_zip(source, fetch, cache)
+        except TROUBLE as exc:
+            raise InstallError('The download stopped. %s.' % why(exc))
+        target = usb_stick.cic_stick(drive, data)
+        log('Written and checked: %s' % drive)
+        return target
+    except (InstallError, usb_stick.v150.InstallError) as exc:
+        raise InstallError(str(exc))
+    except OSError as exc:
+        raise InstallError('The stick could not be written (%s). Is it write-protected, or pulled out?' % (exc.strerror or exc))
+
+
 class App:
     STEPS = [('Download', 'Get newest version'), ('Connect', 'Find my car'),
              ('Install', 'Install / Update'), ('Restart', 'Restart iDrive')]
@@ -1460,7 +1628,7 @@ class App:
         self.broken = None          # the tag of a damaged download: step 1 then gets that one again
         self.went_back = False      # the user went back to an older version: do not push the newer one
         self.picked = False         # the version was chosen by hand: then also an older one is the next step
-        self.unlocking = self.needs = self.checking = None      # those windows, while open
+        self.unlocking = self.needs = self.checking = self.sticking = None      # those windows, while open
         self.app_out = None         # the version of a newer release of this app, once seen
         self.kept, self.faults = SessionLog(), set()
         root.report_callback_exception = self.unexpected
@@ -1474,8 +1642,8 @@ class App:
         side.columnconfigure(0, weight=1, minsize=px(386))
         ttk.Label(side, text='CarPlay and Android Auto', style='Head.TLabel').grid(
             row=0, column=0, sticky='w', padx=px(10))
-        ttk.Label(side, style='Mute.TLabel', wraplength=px(366), justify='left',
-                  text='Unofficial helper for valinet\'s nbt-aacp releases').grid(row=1, column=0, sticky='w', padx=px(10), pady=(px(2), px(8)))
+        self.usb = ttk.Button(side, text='Install with a USB stick', style='Accent.TButton', command=self.do_usb)
+        self.usb.grid(row=1, column=0, sticky='ew', padx=px(10), pady=(px(8), px(8)))
         self.marks = self.draw_marks()
         self.buttons, self.status, self.rows, self.full = [], [], [], [''] * 4
         commands = [self.do_download, self.do_connect, self.do_install, self.do_restart]
@@ -1595,9 +1763,10 @@ class App:
         self.show_next()
         if damaged:
             self.need_again(have[0], damaged)
-        if not have:
-            self.message.configure(text='You can do this at home, it only needs internet.\nNew here? Start with "Does it '
-                                        'work in my car?", then read "What do I need?".')
+        if not damaged:
+            self.show_state('USB stick or cable?', message='- Easiest: "Install with a USB stick". No cable, and the only way for a '
+                            'CIC.\n- With an ENET cable (NBT only): the four steps on the left. More to check and to repair.\n'
+                            'New here? Start with "Does it work in my car?".')
         # never lower than the left side needs (with two lines at three of the steps): its last buttons would be cut off
         root.update_idletasks()
         lines = sum(line.winfo_reqheight() for line in self.status)
@@ -2240,6 +2409,12 @@ class App:
         self.ttk.Button(low, text='Close', style='Page.TButton', command=window.destroy).pack(side='right')
         self.place(window)
         entry.focus_set()
+
+    def do_usb(self):
+        if self.sticking and self.sticking.alive():
+            self.sticking.window.lift()
+        else:
+            self.sticking = UsbStick(self)
 
     def do_stick(self):
         """The emergency stick: one empty file, made here, no car needed."""

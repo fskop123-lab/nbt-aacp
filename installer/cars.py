@@ -25,9 +25,9 @@ Answer = namedtuple('Answer', 'key good title text')
 # The kinds of screens the window explains: (key, name, years, how to tell, in short, what there is for it)
 FAMILIES = [
     ('nbt', 'NBT', 'iDrive 4, about 2012-2016', 'NEXT in the map name, or a line that starts with NBT_.', 'This app is for it.', ''),
-    ('cic', 'CIC', 'iDrive 3, about 2009-2013', 'PREMIUM in the map name.', 'Not in this app yet.',
-     'Not in this app yet. With the wide screen, other free projects bring CarPlay and Android Auto from a USB stick: '
-     'very new, and they need some preparation. With the small 6.5" screen it is not possible.'),
+    ('cic', 'CIC', 'iDrive 3, about 2009-2013', 'PREMIUM in the map name.', 'With a USB stick only, very new.',
+     'With the wide screen: click "Install with a USB stick". Very new, needs coding, and CarPlay needs files this app does '
+     'not have. With the small 6.5" screen it is not possible.'),
     ('evo', 'NBT Evo', 'iDrive 5 and 6, about 2014-2020', 'EVO in the map name, or a line that starts with NBTevo_.',
      'Not in this app.',
      'Not in this app. Many of these cars can have CarPlay from BMW itself: ask a dealer, or look in the ConnectedDrive '
