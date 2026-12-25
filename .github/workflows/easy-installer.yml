@@ -131,7 +131,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8      # older ones cannot fetch the .exe, which is not in a zip
         with:
           path: built
 
@@ -140,7 +140,8 @@ jobs:
           version=$(sed -nE "s/^VERSION = '([0-9A-Za-z.-]+)'.*/\1/p" installer/nbt_easy.py)
           test -n "$version"
           mkdir out
-          cp "$(find built -name NBT-Easy-Installer.exe)" "$(find built -name NBT-Easy-Installer-python.zip)" out/
+          # -type f: each one is in a folder with the name of its artifact, so there is a folder NBT-Easy-Installer.exe too
+          find built -type f \( -name NBT-Easy-Installer.exe -o -name NBT-Easy-Installer-python.zip \) -exec cp -v {} out/ \;
           (cd out && sha256sum NBT-Easy-Installer.exe NBT-Easy-Installer-python.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
           # not marked as a pre-release, though it is a beta: GitHub leaves those out of releases/latest, where the
           # download button of the front page points
