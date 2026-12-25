@@ -64,7 +64,8 @@ def test_stick():
     check(fails(lambda: easy.make_stop_stick(stick / 'gone'), 'cannot be opened'), 'stick: pulled out')
     check(fails(lambda: easy.make_stop_stick(Path(stick.anchor) if os.name != 'nt' else os.environ['SystemDrive'] + '\\'),
                 'drive of this computer'), 'stick: the drive of this computer is refused')
-    real, easy.os.path.ismount = os.path.ismount, lambda path: True         # as if it were a drive
+    real, system = os.path.ismount, os.environ.get('SystemDrive')
+    os.path.ismount, os.environ['SystemDrive'] = lambda path: True, 'Q:'        # as if it were another drive
     try:
         target = easy.make_stop_stick(stick)
         check(target == stick / 'disable_aacp.txt' and target.is_file() and (stick / 'holiday.jpg').read_bytes() == b'x',
@@ -74,6 +75,8 @@ def test_stick():
         check(fails(lambda: easy.make_stop_stick(stick), 'update file'), 'stick: not one with an update file on it')
     finally:
         os.path.ismount = real
+        if system:
+            os.environ['SystemDrive'] = system
     loader = HERE.parent / 'src' / 'idrive' / 'aa_loader.c'
     if loader.is_file():
         check('#define STICK "%s"' % easy.STICK_FILE in loader.read_text(encoding='utf-8'), 'stick: the name the loader looks for')

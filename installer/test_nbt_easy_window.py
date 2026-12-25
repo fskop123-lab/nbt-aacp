@@ -471,8 +471,9 @@ def test_helpers():
     app.do_stick()
     check(w.title == 'Stick not ready' and 'That is a folder' in w.text, 'stick: a folder is not a stick')
     real, os.path.ismount = os.path.ismount, lambda path: True
+    system, os.environ['SystemDrive'] = os.environ.get('SystemDrive', ''), 'Q:'
     app.do_stick()
-    os.path.ismount = real
+    os.path.ismount, os.environ['SystemDrive'] = real, system
     check(w.title == 'Emergency stick ready' and os.listdir(stick) == ['disable_aacp.txt'], 'stick: ready')
 
     app.show_tested()
