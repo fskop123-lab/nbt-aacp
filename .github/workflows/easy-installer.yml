@@ -1,11 +1,14 @@
 # Build the unofficial NBT Easy Installer (installer/nbt_easy.py) as a Windows .exe and a cross-platform Python zip,
 # and upload them as artifacts you can download from the run. Pure Python (PyInstaller + paramiko): no QNX toolchain
-# and no secrets, so it runs on a fork with nothing set up. It does NOT build the car software or publish a release;
-# the Easy Installer downloads valinet's official release itself at runtime.
+# and no secrets, so it runs on a fork with nothing set up. It does NOT build the car software: the Easy Installer
+# downloads valinet's official release itself at runtime.
+# A tag easy-v<VERSION of nbt_easy.py> also makes a DRAFT release with the .exe: nobody sees it until the owner publishes it.
 name: easy-installer
 
 on:
   push:
+    branches: ['**']
+    tags: ['easy-v*']
     paths:
       - 'installer/**'
       - '.github/workflows/easy-installer.yml'
@@ -68,3 +71,32 @@ jobs:
           name: NBT-Easy-Installer-python-${{ github.run_number }}
           path: release/NBT-Easy-Installer-python.zip
           if-no-files-found: error
+
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/easy-v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: The tag is the version of the app
+        run: grep -qxE "VERSION = '${TAG#easy-v}' .*" installer/nbt_easy.py
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: built
+
+      - name: Draft release
+        run: |
+          mkdir out
+          cp built/*-exe-*/NBT-Easy-Installer.exe built/*-python-*/NBT-Easy-Installer-python.zip LICENSE NOTICE.md out/
+          (cd out && sha256sum NBT-Easy-Installer.exe NBT-Easy-Installer-python.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "$TAG" out/* --draft --prerelease --verify-tag \
+            --title "NBT Easy Installer ${TAG#easy-v}" --notes-file installer/RELEASE_NOTES.md

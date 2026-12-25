@@ -430,6 +430,7 @@ def test_questions():
     app.write('Error: not there: %s' % (Path.home() / 'Downloads' / 'x.bin'))
     app.copy_details()
     copied = w.root.clipboard_get()
+    check(copied.startswith('NBT Easy Installer ' + easy.VERSION), 'details: say which version of the app')
     check(str(Path.home()) not in copied and 'x.bin' in copied, 'details: copied without the name of the account')
     app.show_needs()
     app.show_license()

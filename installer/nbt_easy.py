@@ -40,6 +40,7 @@ import nbt_ssh_unlock as unlock
 from nbt_aa_installer import RT_DIR, SLOT_FILE, SLOT_INFO, SLOT_MARK, SLOT_PROVEN, InstallError
 
 TITLE = 'NBT Easy Installer'
+VERSION = '1.0-beta1'                  # of this app; a release of it has the tag easy-v<VERSION>
 LONG = 180                             # seconds: both waits at a restart are about 2 minutes, then it is worth a word
 LATEST = 'https://api.github.com/repos/valinet/nbt-aacp/releases/latest'
 RELEASES = 'https://api.github.com/repos/valinet/nbt-aacp/releases?per_page=100'
@@ -1244,7 +1245,7 @@ class App:
         self.release = self.address = self.car = self.login = None
         sharp_text()
         self.root = root = tk.Tk()
-        root.title(TITLE)
+        root.title('%s %s' % (TITLE, VERSION))
         root.configure(background=UI['side'])
         dark_title(root)
         self.px, self.fonts, self.images = px, fonts, _ = set_style(root, ttk)
@@ -1487,7 +1488,8 @@ class App:
         self.toggle.configure(text='Hide details' if on else 'Show details')
 
     def copy_details(self):
-        text = self.output.get('1.0', 'end').strip() + '\n'
+        system = 'Windows build %d' % sys.getwindowsversion().build if sys.platform == 'win32' else sys.platform
+        text = '%s %s, %s\n%s\n' % (TITLE, VERSION, system, self.output.get('1.0', 'end').strip())
         home = str(Path.home())                 # people post this: without the name of their account
         if len(home) > 3:
             text = re.sub(re.escape(home), '~', text, flags=re.IGNORECASE)
